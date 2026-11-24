@@ -23,10 +23,12 @@ class AcademicYearArchiveService
     /**
      * Build and return all data for the academic year.
      */
-    public function gatherYearData(string $academicYear = '2026-2027م', ?int $academicYearId = null): array
+    public function gatherYearData(?string $academicYear = null, ?int $academicYearId = null): array
     {
         $yearId = $academicYearId ?? AcademicYearService::resolveId();
-        $schoolName = 'رياض ومدارس أنوار العلى الدولية النموذجية';
+        $yearModel = $yearId ? \App\Models\AcademicYear::find($yearId) : null;
+        $academicYear = $academicYear ?: ($yearModel ? ($yearModel->name . ($yearModel->hijri_year ? " / {$yearModel->hijri_year}" : '')) : date('Y'));
+        $schoolName = \App\Models\SchoolSetting::current()->school_name_ar ?: 'رياض ومدارس أنوار العلى الدولية النموذجية';
         $exportDate = Carbon::now()->format('Y/m/d h:i A');
 
         // 1. Classes
@@ -99,12 +101,13 @@ class AcademicYearArchiveService
                 ];
             });
 
-        // 5. Teachers & Supervisors
-        $teachers = User::whereIn('role', ['teacher', 'prep_supervisor', 'supervisor'])->get()->map(function ($t) {
+        // 5. Teachers & Supervisors (scoped by academic year)
+        $teachers = User::whereIn('role', ['teacher', 'prep_supervisor', 'supervisor'])->get()->map(function ($t) use ($yearId) {
             $classesAssigned = DB::table('teacher_subjects')
                 ->join('classes', 'classes.id', '=', 'teacher_subjects.class_id')
                 ->join('subjects', 'subjects.id', '=', 'teacher_subjects.subject_id')
                 ->where('teacher_subjects.teacher_id', $t->id)
+                ->when($yearId, fn($q) => $q->where('teacher_subjects.academic_year_id', $yearId))
                 ->select('classes.grade_ar', 'classes.section_ar', 'subjects.name_ar as subject_name')
                 ->get();
 

@@ -4,6 +4,8 @@ import { useApp } from '../../context/AppContext';
 import { openElementPrintPreview } from '../../utils/printPreview';
 import PhotoBulkUpload from './PhotoBulkUpload';
 import { SCHOOL_NAME, cell, classNumericId, useControlClasses, useControlStudents } from './controlPrintShared';
+import sloganLogo from '../../assets/slogan.jpeg';
+import { SLOGAN_BASE64 } from '../../assets/sloganBase64';
 import '../../styles/controlBoardPrint.css';
 
 const CARDS_PER_PAGE = 8; // 2 أعمدة × 4 صفوف
@@ -186,11 +188,13 @@ export default function CardsView() {
                     <div key={`front-${s.id}`} className="cb-card">
                       <div className="cb-card-header">
                         <img
-                          src="/slogan.jpeg"
+                          src={sloganLogo || SLOGAN_BASE64}
                           alt="شعار المدرسة"
                           className="cb-card-logo"
                           onError={(e) => {
-                            e.currentTarget.style.display = 'none';
+                            if (e.currentTarget.src !== SLOGAN_BASE64) {
+                              e.currentTarget.src = SLOGAN_BASE64;
+                            }
                           }}
                         />
                         <div className="cb-card-header-titles">
@@ -258,11 +262,13 @@ export default function CardsView() {
                     <div key={`back-${s.id}`} className="cb-card cb-card-back">
                       <div className="cb-card-back-header">
                         <img
-                          src="/slogan.jpeg"
+                          src={sloganLogo || SLOGAN_BASE64}
                           alt="شعار المدرسة"
                           className="cb-card-back-logo"
                           onError={(e) => {
-                            e.currentTarget.style.display = 'none';
+                            if (e.currentTarget.src !== SLOGAN_BASE64) {
+                              e.currentTarget.src = SLOGAN_BASE64;
+                            }
                           }}
                         />
                         <span className="cb-card-back-title">تعليمات الاختبارات</span>

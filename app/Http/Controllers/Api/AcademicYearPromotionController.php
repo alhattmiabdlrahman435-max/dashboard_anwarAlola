@@ -225,8 +225,9 @@ class AcademicYearPromotionController extends Controller
      */
     public function execute(Request $request)
     {
-        if (!$request->user() || $request->user()->role !== 'admin') {
-            return response()->json(['success' => false, 'message' => 'صلاحية الترحيل متاحة للمسؤول فقط.'], 403);
+        $user = $request->user();
+        if (!$user || !\App\Services\PermissionService::can($user, 'academicYears', 'promote')) {
+            return response()->json(['success' => false, 'message' => 'صلاحية الترحيل متاحة للمخولين فقط.'], 403);
         }
 
         $request->validate([
@@ -252,6 +253,23 @@ class AcademicYearPromotionController extends Controller
         $resetControl = $request->boolean('reset_control_numbers', true);
         $carryoverArrears = $request->boolean('carryover_arrears', true);
 
+        $sourceYearCheck = AcademicYear::findOrFail($fromYearId);
+        $targetYearCheck = AcademicYear::findOrFail($toYearId);
+        if ($targetYearCheck->status === 'archived') {
+            return response()->json([
+                'success' => false,
+                'code' => 'ARCHIVED_YEAR_READONLY',
+                'message' => 'لا يمكن الترحيل إلى عام دراسي مؤرشف.',
+            ], 422);
+        }
+        if ($closeSource && $sourceYearCheck->is_current && !$setTargetCurrent) {
+            return response()->json([
+                'success' => false,
+                'code' => 'CANNOT_CLOSE_CURRENT_YEAR_WITHOUT_REPLACEMENT',
+                'message' => 'لا يمكن إقفال العام الدراسي الحالي أثناء الترحيل دون تفعيل العام الهدف كعام حالي في نفس العملية الذرية.',
+            ], 422);
+        }
+
         $stats = ['promoted' => 0, 'retained' => 0, 'supplementary' => 0, 'graduated' => 0, 'withdrawn' => 0];
         $paymentsByStudent = $carryoverArrears
             ? Payment::forAcademicYear($fromYearId)
@@ -260,14 +278,31 @@ class AcademicYearPromotionController extends Controller
                 ->pluck('total_paid', 'student_id')
             : collect();
 
-        DB::transaction(function () use ($request, $fromYearId, $toYearId, $closeSource, $setTargetCurrent, $carryoverArrears, $resetControl, $paymentsByStudent, &$stats) {
+        $lifecycle = app(\App\Services\AcademicYearLifecycleService::class);
+
+        DB::transaction(function () use ($request, $user, $lifecycle, $fromYearId, $toYearId, $closeSource, $setTargetCurrent, $carryoverArrears, $resetControl, $paymentsByStudent, &$stats) {
+            AcademicYear::query()->lockForUpdate()->get();
+
             if ($setTargetCurrent) {
                 AcademicYear::where('is_current', true)->update(['is_current' => false]);
                 AcademicYear::where('id', $toYearId)->update(['is_current' => true, 'status' => 'active']);
+                $lifecycle->log($toYearId, 'set_current', $user, 'تفعيل تلقائي ضمن تنفيذ الترحيل السنوي', [
+                    'from_year_id' => $fromYearId,
+                ], $request->ip());
             }
             if ($closeSource) {
-                AcademicYear::where('id', $fromYearId)->update(['status' => 'archived', 'is_current' => false]);
+                AcademicYear::where('id', $fromYearId)->update([
+                    'status' => 'archived',
+                    'is_current' => false,
+                    'closed_at' => now(),
+                    'closed_by' => $user->id,
+                ]);
+                $lifecycle->log($fromYearId, 'closed', $user, 'إقفال ذري ضمن تنفيذ الترحيل السنوي', [
+                    'replacement_year_id' => $toYearId,
+                ], $request->ip());
             }
+
+            $lifecycle->assertInvariants();
 
             $targetYear = AcademicYear::find($toYearId);
             $syncStudentMaster = $targetYear && $targetYear->is_current;
@@ -325,6 +360,7 @@ class AcademicYearPromotionController extends Controller
                         [
                             'class_id' => $targetClassId,
                             'status' => $action === 'supplementary' ? 'supplementary' : 'active',
+                            'origin' => 'promoted',
                             'tuition_fee' => $tuition,
                             'previous_balance' => $prevBalance,
                             'secret_code' => null,
@@ -358,8 +394,9 @@ class AcademicYearPromotionController extends Controller
      */
     public function rollback(Request $request)
     {
-        if (!$request->user() || $request->user()->role !== 'admin') {
-            return response()->json(['success' => false, 'message' => 'صلاحية التراجع متاحة للمسؤول فقط.'], 403);
+        $user = $request->user();
+        if (!$user || !\App\Services\PermissionService::can($user, 'academicYears', 'promote')) {
+            return response()->json(['success' => false, 'message' => 'غير مصرح لك بالتراجع عن الترحيل.'], 403);
         }
 
         $request->validate([
@@ -370,10 +407,19 @@ class AcademicYearPromotionController extends Controller
         $fromYearId = (int) $request->from_year_id;
         $toYearId = (int) $request->to_year_id;
 
-        $removedCount = 0;
+        $toYear = AcademicYear::findOrFail($toYearId);
+        if ($toYear->status === 'archived') {
+            return response()->json([
+                'success' => false,
+                'code' => 'ARCHIVED_YEAR_READONLY',
+                'message' => "لا يمكن التراجع عن الترحيل لأن العام الهدف ({$toYear->name}) مؤرشف ومغلق للقراءة فقط.",
+            ], 423);
+        }
 
-        // حماية: لا تراجع إذا بدأ العمل في العام الهدف (درجات/حضور/واجبات/دفعات/اختبارات)،
-        // لأن حذف قيوده يترك هذه البيانات بلا طلاب مقيدين.
+        $removedCount = 0;
+        $preservedDirectCount = 0;
+
+        // حماية شاملة: لا تراجع إذا بدأ العمل في العام الهدف (درجات/حضور/واجبات/دفعات/اختبارات/بلاغات/طلبات غياب)
         $used = [];
         foreach ([
             'درجات' => Grade::class,
@@ -381,6 +427,8 @@ class AcademicYearPromotionController extends Controller
             'واجبات' => \App\Models\Assignment::class,
             'دفعات' => Payment::class,
             'جداول اختبارات' => \App\Models\ExamSchedule::class,
+            'بلاغات' => \App\Models\Report::class,
+            'طلبات غياب' => \App\Models\AbsenceRequest::class,
         ] as $label => $model) {
             $n = $model::where('academic_year_id', $toYearId)->count();
             if ($n > 0) $used[] = "{$label} ({$n})";
@@ -392,12 +440,23 @@ class AcademicYearPromotionController extends Controller
             ], 422);
         }
 
-        DB::transaction(function () use ($fromYearId, $toYearId, &$removedCount) {
-            $removedCount = StudentEnrollment::where('academic_year_id', $toYearId)->delete();
+        $lifecycle = app(\App\Services\AcademicYearLifecycleService::class);
+
+        DB::transaction(function () use ($fromYearId, $toYearId, $user, $request, $lifecycle, &$removedCount, &$preservedDirectCount) {
+            AcademicYear::query()->lockForUpdate()->get();
+
+            // حذف قيود الترفيع فقط والحفاظ على القيود المسجلة مباشرة أو المستوردة في العام الهدف (DEC-02)
+            $deleteQuery = StudentEnrollment::where('academic_year_id', $toYearId);
+            if (\Illuminate\Support\Facades\Schema::hasColumn('student_enrollments', 'origin')) {
+                $preservedDirectCount = StudentEnrollment::where('academic_year_id', $toYearId)
+                    ->where('origin', '!=', 'promoted')
+                    ->count();
+                $deleteQuery->where('origin', 'promoted');
+            }
+            $removedCount = $deleteQuery->delete();
 
             $sourceEnrollments = StudentEnrollment::where('academic_year_id', $fromYearId)->get();
             foreach ($sourceEnrollments as $enr) {
-                // المنسحب قبل الترحيل يبقى منسحباً — لا يُعاد تفعيله بالتراجع
                 if ($enr->status === 'withdrawn') {
                     Student::where('id', $enr->student_id)->update(['is_active' => false]);
                     continue;
@@ -407,21 +466,31 @@ class AcademicYearPromotionController extends Controller
                     'class_id' => $enr->class_id,
                     'tuition_fee' => $enr->tuition_fee,
                     'is_active' => true,
-                    // أرقام الكنترول التي حُفظت في قيد العام عند الترحيل
                     'seat_number' => $enr->seat_number,
                     'secret_code' => $enr->secret_code,
                     'committee_number' => $enr->committee_number,
                 ]);
             }
 
-            AcademicYear::where('id', $toYearId)->update(['is_current' => false]);
+            // ضمان وجود عام حالي وحيد عند التراجع + تسجيل في سجل التدقيق
+            AcademicYear::where('is_current', true)->update(['is_current' => false]);
             AcademicYear::where('id', $fromYearId)->update(['is_current' => true, 'status' => 'active']);
+
+            $lifecycle->log($toYearId, 'promotion_rolled_back', $user, 'التراجع عن ترحيل الطلاب واستعادة العام المصدر', [
+                'from_year_id' => $fromYearId,
+                'to_year_id' => $toYearId,
+                'removed_promoted_count' => $removedCount,
+                'preserved_direct_count' => $preservedDirectCount,
+            ], $request->ip());
+
+            $lifecycle->assertInvariants();
         });
 
         return response()->json([
             'success' => true,
             'removed_count' => $removedCount,
-            'message' => "تم التراجع عن الترحيل بأمان وحذف {$removedCount} قيد من العام الهدف واستعادة قيود العام المصدر.",
+            'preserved_direct_count' => $preservedDirectCount,
+            'message' => "تم التراجع عن الترحيل بأمان وحذف {$removedCount} قيد مرحّل من العام الهدف واستعادة قيود العام المصدر.",
         ]);
     }
 
@@ -446,12 +515,18 @@ class AcademicYearPromotionController extends Controller
         $studentId = (int) $validated['student_id'];
 
         $targetYear = AcademicYear::find($yearId);
-        if ($targetYear && $targetYear->status === 'archived' && !$request->boolean('force_archived_edit')) {
+        if ($targetYear && $targetYear->status === 'archived') {
             return response()->json([
                 'success' => false,
                 'code' => 'ARCHIVED_YEAR_READONLY',
-                'message' => "العام الدراسي ({$targetYear->name}) مؤرشف ومغلق للقراءة فقط؛ لا يمكن رصد درجات الدور الثاني له.",
+                'message' => "العام الدراسي ({$targetYear->name}) مؤرشف ومغلق للقراءة فقط؛ لا يمكن رصد درجات الدور الثاني له إلا بعد إعادة فتحه بصلاحية خاصة وسبب موثّق.",
             ], 423);
+        }
+
+        $student = Student::find($studentId);
+        $lockSvc = app(\App\Services\OperationLockService::class);
+        if ($lockResp = $lockSvc->gradeLockResponse($lockSvc->findGradeLock($yearId, 2, 'final', 0, $student?->class_id))) {
+            return $lockResp;
         }
 
         DB::transaction(function () use ($validated, $yearId, $studentId) {

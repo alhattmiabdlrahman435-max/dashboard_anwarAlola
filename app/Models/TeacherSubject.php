@@ -2,10 +2,13 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\BelongsToAcademicYear;
 use Illuminate\Database\Eloquent\Model;
 
 class TeacherSubject extends Model
 {
+    use BelongsToAcademicYear;
+
     protected $table = 'teacher_subjects';
     protected $guarded = [];
 

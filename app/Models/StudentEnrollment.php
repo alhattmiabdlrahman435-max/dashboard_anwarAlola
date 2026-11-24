@@ -12,6 +12,7 @@ class StudentEnrollment extends Model
         'academic_year_id',
         'class_id',
         'status',
+        'origin',
         'seat_number',
         'secret_code',
         'committee_number',

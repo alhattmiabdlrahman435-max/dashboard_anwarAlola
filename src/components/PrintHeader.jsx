@@ -1,7 +1,18 @@
 import { memo } from 'react';
-import sloganLogo from '../assets/slogan.jpeg';
+import { SLOGAN_BASE64 } from '../assets/sloganBase64';
 
 const PrintHeader = memo(function PrintHeader({ title, subtitle, scopeRight, scopeLeft }) {
+  let cachedSettings = null;
+  try {
+    const raw = localStorage.getItem('school_settings_cache');
+    if (raw) cachedSettings = JSON.parse(raw);
+  } catch {
+    // ignore invalid cache
+  }
+  const schoolNameAr = cachedSettings?.school_name_ar || 'رياض ومدارس أنوار العلى الدولية النموذجية';
+  const schoolNameEn = cachedSettings?.school_name_en || 'Anwar Al-Ola International Model Schools';
+  const ministryNameAr = cachedSettings?.ministry_name_ar || 'وزارة التربية والتعليم والبحث العلمي';
+
   return (
     <div className="sr-official-print-header" style={{
       marginBottom: '16px',
@@ -19,16 +30,16 @@ const PrintHeader = memo(function PrintHeader({ title, subtitle, scopeRight, sco
         {/* Right Section: Arabic Ministry info */}
         <div style={{ fontSize: '11.5px', lineHeight: '1.6', textAlign: 'right', color: '#0f172a', fontWeight: 'bold' }}>
           <div>الجمهورية اليمنية</div>
-          <div>وزارة التربية والتعليم و البحث العلمي</div>
+          <div>{ministryNameAr}</div>
           <div style={{ fontWeight: '800', fontSize: '12.5px', color: '#1e3a8a', marginTop: '2px' }}>
-            رياض و مدارس انوار العلى الدولية النموذجية
+            {schoolNameAr}
           </div>
         </div>
         
         {/* Center Section: School Logo Slogan */}
         <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
           <img 
-            src={sloganLogo} 
+            src={SLOGAN_BASE64} 
             alt="School Logo" 
             style={{ 
               height: '62px', 
@@ -48,7 +59,7 @@ const PrintHeader = memo(function PrintHeader({ title, subtitle, scopeRight, sco
           <div>Republic of Yemen</div>
           <div>Min. of Education & Scientific Research</div>
           <div style={{ fontWeight: '800', fontSize: '11.5px', color: '#1e3a8a', marginTop: '2px' }}>
-            Riyadh & Anwar Al-Ola Int. Model Schools
+            {schoolNameEn}
           </div>
         </div>
       </div>

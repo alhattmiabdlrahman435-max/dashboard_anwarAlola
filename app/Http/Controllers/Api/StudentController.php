@@ -283,9 +283,11 @@ class StudentController extends Controller implements HasMiddleware
 
         $studentCode = $request->student_code;
         if (empty($studentCode) || Student::where('student_code', $studentCode)->exists()) {
+            $activeYear = \App\Services\AcademicYearService::resolve($request);
+            $yearPrefix = ($activeYear && preg_match('/\d{4}/', (string) $activeYear->name, $m)) ? $m[0] : date('Y');
             $seqCount = Student::where('class_id', $request->class_id)->count() + 1;
             do {
-                $studentCode = "2026" . $request->class_id . $seqCount;
+                $studentCode = $yearPrefix . $request->class_id . $seqCount;
                 $seqCount++;
             } while (Student::where('student_code', $studentCode)->exists());
         }

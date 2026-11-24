@@ -1963,6 +1963,64 @@ body.freeze-columns .control-grade-table td.sticky-col-name {
   border-left: 1px solid var(--color-border) !important;
 }
 
+/* Student Row Highlight on Focus & Active Edit (P18 & P4) */
+.control-grade-table tbody tr:focus-within td,
+.control-grade-table tbody tr:focus-within th,
+.control-grade-table tbody tr.active-student-row td {
+  background-color: #e0f2fe !important;
+  color: #0f172a !important;
+  transition: background-color 0.15s ease-in-out;
+}
+
+body.freeze-columns .control-grade-table tbody tr:focus-within td.sticky-col-1,
+body.freeze-columns .control-grade-table tbody tr:focus-within td.sticky-col-2,
+body.freeze-columns .control-grade-table tbody tr:focus-within td.sticky-col-name,
+body.freeze-columns .control-grade-table tbody tr.active-student-row td.sticky-col-1,
+body.freeze-columns .control-grade-table tbody tr.active-student-row td.sticky-col-2,
+body.freeze-columns .control-grade-table tbody tr.active-student-row td.sticky-col-name {
+  background-color: #bae6fd !important;
+  z-index: 22 !important;
+  box-shadow: -4px 0 8px rgba(2, 132, 199, 0.25) !important;
+}
+
+/* Fill-Down Button Hover & Focus (P3) */
+.grade-input-container:hover .fill-down-btn,
+.grade-input-container:focus-within .fill-down-btn {
+  opacity: 0.85 !important;
+}
+.grade-input-container .fill-down-btn:hover {
+  opacity: 1 !important;
+  transform: translateY(-50%) scale(1.18) !important;
+}
+
+/* Ensure freeze column name never covers underlying rows or gets misaligned (P4) */
+.control-grade-table td.sticky-col-1,
+.control-grade-table td.sticky-col-2,
+.control-grade-table td.sticky-col-name {
+  vertical-align: middle !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Dark mode support for row focus-within */
+body.dark-mode .control-grade-table tbody tr:focus-within td,
+:root.dark body .control-grade-table tbody tr:focus-within td,
+body.dark-mode .control-grade-table tbody tr.active-student-row td,
+:root.dark body .control-grade-table tbody tr.active-student-row td {
+  background-color: #1e293b !important;
+  color: #f8fafc !important;
+}
+
+body.dark-mode.freeze-columns .control-grade-table tbody tr:focus-within td.sticky-col-1,
+body.dark-mode.freeze-columns .control-grade-table tbody tr:focus-within td.sticky-col-2,
+body.dark-mode.freeze-columns .control-grade-table tbody tr:focus-within td.sticky-col-name,
+:root.dark body.freeze-columns .control-grade-table tbody tr:focus-within td.sticky-col-1,
+:root.dark body.freeze-columns .control-grade-table tbody tr:focus-within td.sticky-col-2,
+:root.dark body.freeze-columns .control-grade-table tbody tr:focus-within td.sticky-col-name {
+  background-color: #0f172a !important;
+  z-index: 22 !important;
+}
+
 body.freeze-columns .control-grade-table th.sticky-col-1,
 body.freeze-columns .control-grade-table th.sticky-col-2,
 body.freeze-columns .control-grade-table th.sticky-col-name {

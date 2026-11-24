@@ -30,7 +30,7 @@ const focusPrevInput = (currentEl) => {
   }
 };
 
-export default function GradeInput({ value, onChange, min = 0, max = 100, className, disabled }) {
+export default function GradeInput({ value, onChange, min = 0, max = 100, className, disabled, onFillDown }) {
   const [localValue, setLocalValue] = useState(value ?? 0);
   const inputRef = useRef(null);
 
@@ -114,6 +114,16 @@ export default function GradeInput({ value, onChange, min = 0, max = 100, classN
       return;
     }
 
+    // Excel-standard Fill Down shortcut: Ctrl+D or Cmd+D (P3)
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'd' || e.key === 'D')) {
+      e.preventDefault();
+      if (typeof onFillDown === 'function') {
+        const valToFill = (localValue === '' || localValue === null || localValue === undefined) ? 0 : Number(localValue);
+        onFillDown(valToFill);
+      }
+      return;
+    }
+
     // Keyboard navigation (Tab, Shift+Tab, Enter, Arrow Down, Arrow Up)
     if (e.key === 'Enter' || e.key === 'ArrowDown' || (e.key === 'Tab' && !e.shiftKey)) {
       e.preventDefault();
@@ -123,6 +133,62 @@ export default function GradeInput({ value, onChange, min = 0, max = 100, classN
       focusPrevInput(inputRef.current);
     }
   };
+
+  if (onFillDown && !disabled) {
+    return (
+      <div className="grade-input-container" style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', width: '100%', justifyContent: 'center' }}>
+        <input
+          ref={inputRef}
+          type="number"
+          className={className || 'grades-input'}
+          min={minNum}
+          max={maxNum}
+          value={localValue}
+          onChange={handleChange}
+          onBlur={handleBlur}
+          onFocus={handleFocus}
+          onKeyDown={handleKeyDown}
+          disabled={disabled}
+        />
+        <button
+          type="button"
+          tabIndex={-1}
+          className="fill-down-btn"
+          title="سحب الدرجة لأسفل لجميع الطلاب (Ctrl+D)"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const valToFill = (localValue === '' || localValue === null || localValue === undefined) ? 0 : Number(localValue);
+            onFillDown(valToFill);
+          }}
+          style={{
+            position: 'absolute',
+            left: '2px',
+            top: '50%',
+            transform: 'translateY(-50%)',
+            background: 'rgba(37, 99, 235, 0.9)',
+            color: '#ffffff',
+            border: 'none',
+            borderRadius: '4px',
+            width: '18px',
+            height: '18px',
+            padding: 0,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontSize: '10px',
+            cursor: 'pointer',
+            opacity: 0,
+            transition: 'opacity 0.2s',
+            zIndex: 10,
+          }}
+          onMouseEnter={(e) => (e.currentTarget.style.opacity = '1')}
+        >
+          ⬇
+        </button>
+      </div>
+    );
+  }
 
   return (
     <input

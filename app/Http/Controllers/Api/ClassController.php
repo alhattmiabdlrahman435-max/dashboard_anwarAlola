@@ -43,11 +43,16 @@ class ClassController extends Controller implements HasMiddleware
             $query->orderByRaw('FIELD(id, ' . implode(',', array_map('intval', $orderedIds)) . ')');
         }
 
-        $classes = $query->with(['gradeLevel', 'subjects', 'teacherSubjects.teacher', 'teacherSubjects.subject'])->withCount('students')->get();
+        $yearId = \App\Services\AcademicYearService::resolveId($request);
+        $classes = $query->with([
+            'gradeLevel',
+            'subjects',
+            'teacherSubjects' => fn($q) => $q->forAcademicYear($yearId)->with(['teacher', 'subject']),
+        ])->withCount('students')->get();
         
         foreach ($classes as $class) {
-            // جلب معرفات المواد المسجلة في جدول الحصص الأسبوعي لهذا الفصل
-            $scheduleSubjectIds = \App\Models\Schedule::where('class_id', $class->id)->pluck('subject_id')->toArray();
+            // جلب معرفات المواد المسجلة في جدول الحصص الأسبوعي لهذا الفصل للعام الدراسي النشط
+            $scheduleSubjectIds = \App\Models\Schedule::forAcademicYear($yearId)->where('class_id', $class->id)->pluck('subject_id')->toArray();
             
             // جلب المواد المقابلة
             $scheduleSubjects = \App\Models\Subject::whereIn('id', $scheduleSubjectIds)->get();
@@ -186,9 +191,11 @@ class ClassController extends Controller implements HasMiddleware
             'subjects' => 'required|array',
         ]);
 
+        $yearId = \App\Services\AcademicYearService::resolveId($request);
         $subjectIds = \App\Models\Subject::whereIn('name_ar', $request->subjects)->pluck('id')->toArray();
 
-        \App\Models\TeacherSubject::where('class_id', $class->id)
+        \App\Models\TeacherSubject::forAcademicYear($yearId)
+            ->where('class_id', $class->id)
             ->whereNotIn('subject_id', $subjectIds)
             ->delete();
 
@@ -196,16 +203,19 @@ class ClassController extends Controller implements HasMiddleware
         $defaultTeacherId = $defaultTeacher ? $defaultTeacher->id : 1;
 
         foreach ($subjectIds as $subId) {
-            $exists = \App\Models\TeacherSubject::where('class_id', $class->id)
+            $exists = \App\Models\TeacherSubject::forAcademicYear($yearId)
+                ->where('class_id', $class->id)
                 ->where('subject_id', $subId)
                 ->exists();
             if (!$exists) {
-                $otherAssign = \App\Models\TeacherSubject::where('subject_id', $subId)
+                $otherAssign = \App\Models\TeacherSubject::forAcademicYear($yearId)
+                    ->where('subject_id', $subId)
                     ->whereNotNull('teacher_id')
                     ->first();
                 $tId = $otherAssign ? $otherAssign->teacher_id : $defaultTeacherId;
 
                 \App\Models\TeacherSubject::create([
+                    'academic_year_id' => $yearId,
                     'class_id' => $class->id,
                     'subject_id' => $subId,
                     'teacher_id' => $tId,

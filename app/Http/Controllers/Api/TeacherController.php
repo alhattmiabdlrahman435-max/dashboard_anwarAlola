@@ -422,17 +422,19 @@ class TeacherController extends Controller implements HasMiddleware
     public function getClasses(Request $request)
     {
         $user = $request->user();
+        $yearId = \App\Services\AcademicYearService::resolveId($request);
         if ($user->role === 'supervisor' || $user->role === 'admin') {
             $classes = SchoolClass::withCount('students')->get();
         } elseif ($user->role === 'preparation_supervisor') {
-            $classIds = \App\Models\SupervisorClass::where('supervisor_id', $user->id)->pluck('class_id')->unique();
+            $classIds = \App\Models\SupervisorClass::forAcademicYear($yearId)->where('supervisor_id', $user->id)->pluck('class_id')->unique();
             $classes = SchoolClass::whereIn('id', $classIds)->withCount('students')->get();
         } else {
-            $classIds = TeacherSubject::where('teacher_id', $user->id)->pluck('class_id')->unique();
+            $classIds = TeacherSubject::forAcademicYear($yearId)->where('teacher_id', $user->id)->pluck('class_id')->unique();
             $classes = SchoolClass::whereIn('id', $classIds)->withCount('students')->get();
             
             foreach ($classes as $class) {
-                $subjectNames = TeacherSubject::where('teacher_id', $user->id)
+                $subjectNames = TeacherSubject::forAcademicYear($yearId)
+                    ->where('teacher_id', $user->id)
                     ->where('class_id', $class->id)
                     ->with('subject')
                     ->get()
@@ -650,13 +652,15 @@ class TeacherController extends Controller implements HasMiddleware
                     }
                 }
 
-                // Create submission record
+                // Create submission record (strictly tagged with active academic_year_id — AY-03)
+                $yearId = \App\Services\AcademicYearService::resolveId($request);
                 \Illuminate\Support\Facades\DB::table('attendance_submissions')->updateOrInsert(
                     [
                         'class_id' => $classId,
                         'record_date' => $date,
                     ],
                     [
+                        'academic_year_id' => $yearId,
                         'submitted_by' => $request->user()->id,
                         'created_at' => now(),
                         'updated_at' => now(),
@@ -903,8 +907,10 @@ class TeacherController extends Controller implements HasMiddleware
     public function getSubjectsByClass(Request $request, $classId)
     {
         $user = $request->user();
+        $yearId = \App\Services\AcademicYearService::resolveId($request);
         
-        $subjectIds = TeacherSubject::where('teacher_id', $user->id)
+        $subjectIds = TeacherSubject::forAcademicYear($yearId)
+            ->where('teacher_id', $user->id)
             ->where('class_id', $classId)
             ->pluck('subject_id')
             ->unique();
@@ -923,14 +929,16 @@ class TeacherController extends Controller implements HasMiddleware
     public function getSchedule(Request $request)
     {
         $user = $request->user();
+        $yearId = \App\Services\AcademicYearService::resolveId($request);
         
-        // Find teacher's assigned subjects and classes
-        $assignments = TeacherSubject::where('teacher_id', $user->id)->get();
+        // Find teacher's assigned subjects and classes (scoped by academic year)
+        $assignments = TeacherSubject::forAcademicYear($yearId)->where('teacher_id', $user->id)->get();
         $classIds = $assignments->pluck('class_id')->unique()->toArray();
         $subjectIds = $assignments->pluck('subject_id')->unique()->toArray();
         
-        // Fetch all schedules matching the classes
-        $schedules = \App\Models\Schedule::with(['schoolClass', 'subject'])
+        // Fetch all schedules matching the classes (scoped by academic year)
+        $schedules = \App\Models\Schedule::forAcademicYear($yearId)
+            ->with(['schoolClass', 'subject'])
             ->whereIn('class_id', $classIds)
             ->whereIn('subject_id', $subjectIds)
             ->get();

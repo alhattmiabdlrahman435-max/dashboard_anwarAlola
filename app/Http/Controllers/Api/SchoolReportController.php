@@ -127,9 +127,13 @@ class SchoolReportController extends Controller
         ];
         $columns = [['key' => 'name', 'ar' => 'اسم الطالب', 'en' => 'Student'], ['key' => 'class', 'ar' => 'الصف / الشعبة', 'en' => 'Class / section']];
         $notes = []; $summary = []; $totals = []; $student = null;
+        $yearId = \App\Services\AcademicYearService::resolveId($request);
         if ($key === 'finance') {
-            $paid = DB::table('payments')->whereIn('student_id', $students->pluck('id'))
-                ->select('student_id')->selectRaw('SUM(amount) AS amount')->groupBy('student_id')->pluck('amount', 'student_id');
+            $paidQuery = DB::table('payments')->whereIn('student_id', $students->pluck('id'));
+            if ($yearId && \Illuminate\Support\Facades\Schema::hasColumn('payments', 'academic_year_id')) {
+                $paidQuery->where('academic_year_id', $yearId);
+            }
+            $paid = $paidQuery->select('student_id')->selectRaw('SUM(amount) AS amount')->groupBy('student_id')->pluck('amount', 'student_id');
             $rows = $students->map(function ($s) use ($base, $paid) {
                 $fee = (float) $s->tuition_fee; $amount = (float) ($paid[$s->id] ?? 0);
                 $remaining = round($fee - $amount, 2);
@@ -142,6 +146,9 @@ class SchoolReportController extends Controller
             $notes = ['financial_details_unavailable', 'finance_current_balance'];
         } elseif ($key === 'attendance') {
             $attendance = DB::table('attendance')->whereIn('student_id', $students->pluck('id'));
+            if ($yearId && \Illuminate\Support\Facades\Schema::hasColumn('attendance', 'academic_year_id')) {
+                $attendance->where('academic_year_id', $yearId);
+            }
             if (!empty($filters['from'])) $attendance->where('record_date', '>=', $filters['from']);
             if (!empty($filters['to'])) $attendance->where('record_date', '<=', $filters['to']);
             $counts = $attendance->select('student_id', 'status')->selectRaw('COUNT(*) AS count')->groupBy('student_id', 'status')->get()->groupBy('student_id');
@@ -195,8 +202,12 @@ class SchoolReportController extends Controller
                 $assigned = $assigned->where('id', (int) $filters['subject_id']);
             }
             $subjects = $assigned->unique('id')->sortBy('name_ar')->values();
-            $grades = DB::table('grades')->whereIn('student_id', $students->pluck('id'))->where('is_control', false)
-                ->whereIn('subject_id', $subjects->pluck('id'))->whereIn('term', $annual ? [1, 2] : [$term])->get()
+            $gradesQuery = DB::table('grades')->whereIn('student_id', $students->pluck('id'))->where('is_control', false)
+                ->whereIn('subject_id', $subjects->pluck('id'))->whereIn('term', $annual ? [1, 2] : [$term]);
+            if ($yearId && \Illuminate\Support\Facades\Schema::hasColumn('grades', 'academic_year_id')) {
+                $gradesQuery->where('academic_year_id', $yearId);
+            }
+            $grades = $gradesQuery->get()
                 ->keyBy(fn ($g) => "{$g->student_id}:{$g->subject_id}:{$g->term}:{$g->month}");
             $monthly = static function ($g): ?float {
                 if (!$g) return null;

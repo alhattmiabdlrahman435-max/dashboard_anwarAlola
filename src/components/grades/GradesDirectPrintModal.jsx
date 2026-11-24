@@ -1,9 +1,10 @@
-import { useState, useMemo, useEffect } from 'react';
-import { Printer, X, FileSpreadsheet, Calendar, Layers, Award, CheckCircle2, FileCheck2, Eye } from 'lucide-react';
+import { useState, useMemo, useEffect, useRef } from 'react';
+import { Printer, X, FileSpreadsheet, Calendar, Layers, Award, CheckCircle2, FileCheck2, Eye, MoreVertical } from 'lucide-react';
 import SearchableSelect from '../SearchableSelect';
 import { useAcademicYear } from '../../contexts/AcademicYear/AcademicYearContext';
 import { SLOGAN_BASE64 } from '../../assets/sloganBase64';
 import { calculateMonthTotal } from '../../utils/gradesHelper';
+import { parsePageSelection } from '../../utils/teacherSheetPrint';
 
 const getGradeEstimate = (total, max = 100) => {
   if (total === null || total === undefined || isNaN(total) || max <= 0) return '-';
@@ -46,18 +47,33 @@ export default function GradesDirectPrintModal({
   const [targetMonthName, setTargetMonthName] = useState(initialMonthName || 'نوفمبر');
   const [targetSubjectMode, setTargetSubjectMode] = useState(initialSubjectMode || 'all'); // 'all' or specific subject name
   const [scopeType, setScopeType] = useState('section'); // 'section' | 'grade' | 'student'
+  const [pageRange, setPageRange] = useState('');
   const [targetSection, setTargetSection] = useState(selectedClass || '');
   const [targetGrade, setTargetGrade] = useState('');
   const [targetStudentId, setTargetStudentId] = useState(selectedGradeStudentId || '');
-  const [viewportWidth, setViewportWidth] = useState(
-    typeof window !== 'undefined' ? window.innerWidth : 1280
-  );
+  const [viewportSize, setViewportSize] = useState({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 768,
+  });
+  const [fsMenuOpen, setFsMenuOpen] = useState(false);
+  const fsMenuRef = useRef(null);
 
   useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth);
+    const onResize = () => setViewportSize({ width: window.innerWidth, height: window.innerHeight });
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  useEffect(() => {
+    if (!fsMenuOpen) return;
+    const onOutside = (e) => {
+      if (fsMenuRef.current && !fsMenuRef.current.contains(e.target)) {
+        setFsMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onOutside);
+    return () => document.removeEventListener('mousedown', onOutside);
+  }, [fsMenuOpen]);
   const [targetTerm, setTargetTerm] = useState(selectedGradeTerm || 'term1'); // 'term1' | 'term2' | 'yearly'
   const [targetMonth, setTargetMonth] = useState(selectedMonth || 'm1'); // 'm1' | 'm2' | 'm3'
   const [orientationMode, setOrientationMode] = useState('auto'); // 'auto' | 'landscape' | 'portrait'
@@ -1531,6 +1547,34 @@ export default function GradesDirectPrintModal({
                 </div>
               </div>
               ${renderOfficialSignatures()}
+              <!-- P14: Parent Signed Receipt Slip (كعب إشعار النتيجة لولي الأمر) -->
+              <div class="receipt-slip-container" style="margin-top:14px;padding-top:10px;border-top:2px dashed #062A5A;position:relative;">
+                <div style="text-align:center;margin-top:-18px;margin-bottom:6px;">
+                  <span style="background:#ffffff;padding:0 10px;font-size:10.5px;font-weight:700;color:#64748b;">
+                    ✂️ يُقص ويُعاد للمدرسة بعد توقيع ولي الأمر (كعب إشعار النتيجة — P14)
+                  </span>
+                </div>
+                <div style="border:1px solid #cbd5e1;border-radius:6px;padding:8px 12px;background:#f8fafc;font-size:11px;line-height:1.55;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;padding-bottom:4px;border-bottom:1px solid #e2e8f0;font-weight:800;">
+                    <div style="color:#062A5A;font-size:11.5px;">رياض ومدارس أنوار العلى الدولية الأهلية</div>
+                    <div style="color:#0f172a;font-size:11px;">إيصال استلام إشعار نتيجة الطالب (${termLabel})</div>
+                    <div style="color:#64748b;font-size:10px;">التاريخ: ..... / ..... / 202...م</div>
+                  </div>
+                  <div style="color:#334155;margin-bottom:8px;">
+                    أقر أنا ولي أمر الطالب/ـة: <strong>${st.name || ''}</strong> (الصف: <strong>${st.grade || ''} - ${st.section || ''}</strong> | رقم القيد: <strong>${st.student_code || st.id}</strong>)
+                    بأني قد استلمت واطلعت على إشعار النتيجة للفترة الموضحة أعلاه، ومجموع الدرجات (<strong>${parseFloat(sumEarned.toFixed(1))} / ${sumMax}</strong>) بنسبة (<strong>${pct}%</strong>) والتقدير العام (<strong>${getGradeEstimate(pct, 100)}</strong>).
+                  </div>
+                  <div style="display:grid;grid-template-columns:1.4fr 1fr 1fr 1fr;gap:6px;font-size:10.5px;font-weight:700;color:#1e293b;margin-bottom:6px;">
+                    <div>اسم ولي الأمر: ............................................</div>
+                    <div>صلة القرابة: .........................</div>
+                    <div>رقم الهاتف: .........................</div>
+                    <div>توقيع ولي الأمر: .........................</div>
+                  </div>
+                  <div style="font-size:10px;color:#64748b;">
+                    <span>ملاحظات ولي الأمر (إن وجدت):</span> ....................................................................................................................
+                  </div>
+                </div>
+              </div>
             </div>
           `;
         }
@@ -2441,6 +2485,26 @@ export default function GradesDirectPrintModal({
 
       const { bodyContentHtml, sharedStyles, isLandscape } = buildDocumentData(gradesLookup);
 
+      let finalBodyContent = bodyContentHtml;
+      if (pageRange && pageRange.trim()) {
+        try {
+          const parser = new DOMParser();
+          const doc = parser.parseFromString(`<body>${bodyContentHtml}</body>`, 'text/html');
+          const pages = Array.from(doc.body.querySelectorAll(':scope > .print-page, :scope > .certificate-page'));
+          if (pages.length > 1) {
+            const selectedIndices = parsePageSelection(pageRange, pages.length);
+            if (selectedIndices.length > 0) {
+              const filteredPages = selectedIndices.map((i) => pages[i]?.outerHTML || '').filter(Boolean);
+              if (filteredPages.length > 0) {
+                finalBodyContent = filteredPages.join('');
+              }
+            }
+          }
+        } catch (err) {
+          console.warn('Page range filter warning in GradesDirectPrintModal:', err);
+        }
+      }
+
       const fullHtml = `
         <!DOCTYPE html>
         <html lang="ar" dir="rtl">
@@ -2474,7 +2538,7 @@ export default function GradesDirectPrintModal({
           </style>
         </head>
         <body>
-          ${bodyContentHtml}
+          ${finalBodyContent}
         </body>
         </html>
       `;
@@ -2497,20 +2561,20 @@ export default function GradesDirectPrintModal({
     .preview-scroll-wrapper {
       width: 100%;
       max-width: 100%;
-      overflow-x: auto !important;
-      -webkit-overflow-scrolling: touch;
-      padding-bottom: 6px;
+      overflow: visible !important;
+      padding-bottom: 0;
     }
     .preview-scroll-wrapper .roster-table {
-      min-width: 860px;
-      border-collapse: separate !important;
+      width: 100%;
+      min-width: 0;
+      border-collapse: collapse !important;
       border-spacing: 0 !important;
     }
     .preview-scroll-wrapper .roster-table.ultra-compact-table {
-      min-width: 1100px;
+      min-width: 0;
     }
     .preview-scroll-wrapper .roster-table.dense-3months-table {
-      min-width: 1320px;
+      min-width: 0;
     }
     .preview-scroll-wrapper .roster-table th.sticky-print-col-2 {
       cursor: pointer;
@@ -2574,71 +2638,60 @@ export default function GradesDirectPrintModal({
   `;
 
   if (isFullScreenPreview) {
-    const naturalSheetWidth = previewData.isLandscape ? 1160 : 860;
-    const availablePreviewW = Math.max(260, viewportWidth - 32);
-    const fitScale = Math.min(1, availablePreviewW / naturalSheetWidth);
-    const appliedZoom = isZoomed ? 1.35 : fitScale;
+    const naturalSheetWidth = previewData.isLandscape ? 1122 : 794;
+    const naturalSheetHeight = previewData.isLandscape ? 794 : 1122;
+    const availablePreviewW = Math.max(260, viewportSize.width - 24);
+    const availablePreviewH = Math.max(240, viewportSize.height - 56);
+    const fitScale = Math.min(1, availablePreviewW / naturalSheetWidth, availablePreviewH / naturalSheetHeight);
+    const appliedZoom = isZoomed ? Math.max(1.25, availablePreviewW / naturalSheetWidth) : fitScale;
 
     return (
       <div
-        className="modal-overlay fullscreen-print-preview-modal"
+        className="fullscreen-print-preview-modal"
         style={{
           position: 'fixed',
           inset: 0,
-          zIndex: 1300,
+          zIndex: 99998,
           backgroundColor: '#e2e8f0',
           display: 'flex',
           flexDirection: 'column',
           width: '100vw',
           height: '100vh',
+          padding: 0,
+          margin: 0,
           direction: 'rtl'
         }}
       >
-        {/* شريط المعاينة العلوي ملء الشاشة مع رمز الطباعة والفلاتر والتكبير */}
+        {/* شريط معاينة علوي رفيع ومحايد (40px) — بدون خط أزرق عريض مع قائمة الثلاث نقاط (⋮) */}
         <div
           className="no-print"
           style={{
             display: 'flex',
-            flexWrap: 'wrap',
             justifyContent: 'space-between',
             alignItems: 'center',
-            gap: '10px',
-            padding: '10px 18px',
-            background: 'linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%)',
-            color: '#ffffff',
-            boxShadow: '0 4px 12px rgba(0,0,0,0.18)',
+            gap: '8px',
+            height: '40px',
+            minHeight: '40px',
+            padding: '0 12px',
+            background: '#f8fafc',
+            color: '#0f172a',
+            borderBottom: '1px solid #cbd5e1',
             zIndex: 30
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              onClick={() => setIsFullScreenPreview(false)}
-              style={{
-                padding: '7px 14px',
-                borderRadius: '8px',
-                border: '1px solid rgba(255,255,255,0.3)',
-                background: 'rgba(255,255,255,0.12)',
-                color: '#ffffff',
-                fontWeight: '800',
-                fontSize: '13px',
-                cursor: 'pointer'
-              }}
-            >
-              ⬅ تغيير نوع الكشف
-            </button>
-            <span style={{ fontWeight: '900', fontSize: '14.5px', color: '#93c5fd' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+            <span style={{ fontWeight: '800', fontSize: '13px', color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {activeTemplateObj.number}. {activeTemplateObj.title}
             </span>
           </div>
 
-          {/* فلاتر سريعة أعلى شاشة المعاينة */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          {/* فلاتر سريعة مضغوطة + طباعة + قائمة الثلاث نقاط (⋮) + إغلاق */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             {scopeType === 'section' && (
               <select
                 value={targetSection}
                 onChange={(e) => setTargetSection(e.target.value)}
-                style={{ height: '36px', padding: '0 10px', borderRadius: '8px', border: 'none', fontWeight: '800', fontSize: '13px', color: '#0f172a' }}
+                style={{ height: '30px', padding: '0 8px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#ffffff', fontWeight: '700', fontSize: '12px', color: '#0f172a' }}
               >
                 {sectionsList.map(c => <option key={c} value={c}>{c}</option>)}
               </select>
@@ -2648,7 +2701,7 @@ export default function GradesDirectPrintModal({
                 <select
                   value={targetMonth}
                   onChange={(e) => setTargetMonth(e.target.value)}
-                  style={{ height: '36px', padding: '0 10px', borderRadius: '8px', border: 'none', fontWeight: '800', fontSize: '13px', color: '#0f172a' }}
+                  style={{ height: '30px', padding: '0 8px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#ffffff', fontWeight: '700', fontSize: '12px', color: '#0f172a' }}
                 >
                   <option value="m1">المحصلة الأولى</option>
                   <option value="m2">المحصلة الثانية</option>
@@ -2657,7 +2710,7 @@ export default function GradesDirectPrintModal({
                 <select
                   value={targetMonthName}
                   onChange={(e) => setTargetMonthName(e.target.value)}
-                  style={{ height: '36px', padding: '0 10px', borderRadius: '8px', border: 'none', fontWeight: '800', fontSize: '13px', color: '#0f172a' }}
+                  style={{ height: '30px', padding: '0 8px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#ffffff', fontWeight: '700', fontSize: '12px', color: '#0f172a' }}
                 >
                   {['يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر', 'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو'].map(m => (
                     <option key={m} value={m}>شهر {m}</option>
@@ -2669,95 +2722,142 @@ export default function GradesDirectPrintModal({
               <select
                 value={targetSubjectMode}
                 onChange={(e) => setTargetSubjectMode(e.target.value)}
-                style={{ height: '36px', padding: '0 10px', borderRadius: '8px', border: 'none', fontWeight: '800', fontSize: '13px', color: '#0f172a' }}
+                style={{ height: '30px', padding: '0 8px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#ffffff', fontWeight: '700', fontSize: '12px', color: '#0f172a' }}
               >
                 <option value="all">جميع المواد</option>
                 {activeSubjectsList.map(subj => <option key={subj} value={subj}>مادة: {subj}</option>)}
               </select>
             )}
 
-            <button
-              type="button"
-              onClick={() => setIsZoomed(z => !z)}
-              title="انقر هنا أو انقر مرتين على الكشف للتكبير والتصغير"
+            <input
+              type="text"
+              placeholder="صفحات: 1-5"
+              value={pageRange}
+              onChange={(e) => setPageRange(e.target.value)}
               style={{
-                height: '36px',
-                padding: '0 12px',
-                borderRadius: '8px',
-                border: '1px solid rgba(255,255,255,0.35)',
-                background: isZoomed ? '#f59e0b' : 'rgba(255,255,255,0.14)',
-                color: '#ffffff',
-                fontWeight: '800',
-                fontSize: '12.5px',
-                cursor: 'pointer'
+                height: '30px',
+                width: '95px',
+                padding: '0 6px',
+                borderRadius: '6px',
+                border: '1px solid #cbd5e1',
+                background: '#ffffff',
+                fontSize: '11px',
+                fontWeight: '600',
+                color: '#0f172a'
               }}
-            >
-              🔍 {isZoomed ? 'تصغير الكشف (100%)' : 'تكبير الكشف (140%)'}
-            </button>
+              title="تحديد أرقام الصفحات المراد طباعتها (مثال: 1-5 أو 1, 3)"
+            />
 
-            <button
-              type="button"
-              onClick={() => {
-                const next = !document.body.classList.contains('freeze-columns');
-                if (next) {
-                  document.body.classList.add('freeze-columns');
-                  localStorage.setItem('freeze_columns', '1');
-                } else {
-                  document.body.classList.remove('freeze-columns');
-                  localStorage.setItem('freeze_columns', '0');
-                }
-                window.dispatchEvent(new CustomEvent('freeze_columns_changed', { detail: next }));
-              }}
-              style={{
-                height: '36px',
-                padding: '0 12px',
-                borderRadius: '8px',
-                border: '1px solid rgba(255,255,255,0.35)',
-                background: 'rgba(255,255,255,0.14)',
-                color: '#ffffff',
-                fontWeight: '800',
-                fontSize: '12.5px',
-                cursor: 'pointer'
-              }}
-            >
-              📌 تجميد الأسماء
-            </button>
-
-            {/* رمز الطباعة أعلى الصفحة */}
             <button
               type="button"
               onClick={handleExecutePrint}
               disabled={isPreparingPrint}
               style={{
-                height: '38px',
-                padding: '0 18px',
-                borderRadius: '8px',
+                height: '30px',
+                padding: '0 12px',
+                borderRadius: '6px',
                 border: 'none',
-                background: 'linear-gradient(135deg, #16a34a 0%, #15803d 100%)',
+                background: '#15803d',
                 color: '#ffffff',
-                fontWeight: '900',
-                fontSize: '13.5px',
+                fontWeight: '800',
+                fontSize: '12.5px',
                 cursor: isPreparingPrint ? 'wait' : 'pointer',
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: '7px',
-                boxShadow: '0 4px 12px rgba(22, 163, 74, 0.35)'
+                gap: '5px',
               }}
             >
-              <Printer size={18} />
-              <span>{isPreparingPrint ? 'جاري الطباعة...' : 'طباعة الكشف'}</span>
+              <Printer size={14} />
+              <span>{isPreparingPrint ? 'جاري الطباعة...' : 'طباعة'}</span>
             </button>
+
+            {/* قائمة الثلاث نقاط (⋮) للأوامر الثانوية */}
+            <div ref={fsMenuRef} style={{ position: 'relative' }}>
+              <button
+                type="button"
+                onClick={() => setFsMenuOpen((o) => !o)}
+                title="خيارات المعاينة"
+                aria-label="خيارات المعاينة"
+                style={{
+                  height: '30px',
+                  width: '30px',
+                  borderRadius: '6px',
+                  border: '1px solid #cbd5e1',
+                  background: fsMenuOpen ? '#e2e8f0' : '#ffffff',
+                  color: '#334155',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <MoreVertical size={15} />
+              </button>
+
+              {fsMenuOpen && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: '34px',
+                    left: 0,
+                    minWidth: '190px',
+                    background: '#ffffff',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: '8px',
+                    boxShadow: '0 10px 25px rgba(15, 23, 42, 0.16)',
+                    padding: '4px',
+                    zIndex: 60,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '2px',
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => { setIsFullScreenPreview(false); setFsMenuOpen(false); }}
+                    style={{ padding: '7px 10px', border: 'none', borderRadius: '6px', background: 'transparent', color: '#1e293b', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer', textAlign: 'right' }}
+                  >
+                    ⬅ تغيير نوع الكشف
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setIsZoomed(z => !z); setFsMenuOpen(false); }}
+                    style={{ padding: '7px 10px', border: 'none', borderRadius: '6px', background: 'transparent', color: '#1e293b', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer', textAlign: 'right' }}
+                  >
+                    🔍 {isZoomed ? 'ملاءمة كاملة للشاشة' : 'تكبير الكشف'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !document.body.classList.contains('freeze-columns');
+                      if (next) {
+                        document.body.classList.add('freeze-columns');
+                        localStorage.setItem('freeze_columns', '1');
+                      } else {
+                        document.body.classList.remove('freeze-columns');
+                        localStorage.setItem('freeze_columns', '0');
+                      }
+                      window.dispatchEvent(new CustomEvent('freeze_columns_changed', { detail: next }));
+                      setFsMenuOpen(false);
+                    }}
+                    style={{ padding: '7px 10px', border: 'none', borderRadius: '6px', background: 'transparent', color: '#1e293b', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer', textAlign: 'right' }}
+                  >
+                    📌 تجميد / تحرير الأسماء
+                  </button>
+                </div>
+              )}
+            </div>
 
             <button
               type="button"
               onClick={onClose}
               style={{
-                height: '36px',
-                width: '36px',
-                borderRadius: '8px',
-                border: 'none',
-                background: 'rgba(239, 68, 68, 0.85)',
-                color: '#ffffff',
+                height: '30px',
+                width: '30px',
+                borderRadius: '6px',
+                border: '1px solid #fecaca',
+                background: '#fef2f2',
+                color: '#dc2626',
                 cursor: 'pointer',
                 display: 'flex',
                 alignItems: 'center',
@@ -2765,19 +2865,21 @@ export default function GradesDirectPrintModal({
               }}
               title="إغلاق"
             >
-              <X size={18} />
+              <X size={16} />
             </button>
           </div>
         </div>
 
-        {/* مساحة معاينة الكشف ملء الشاشة (ملاءمة تلقائية لحجم الشاشة بدون قص) */}
+        {/* مساحة معاينة الكشف ملء الشاشة (ملاءمة تلقائية للعرض والارتفاع بدون شريط تمرير غير ضروري) */}
         <div
           style={{
             flex: 1,
-            overflow: 'auto',
-            padding: '14px',
+            overflow: isZoomed ? 'auto' : 'hidden',
+            padding: '8px',
             WebkitOverflowScrolling: 'touch',
-            textAlign: 'center',
+            display: 'flex',
+            alignItems: isZoomed ? 'flex-start' : 'center',
+            justifyContent: 'center',
           }}
         >
           <style>{previewStylesTag}</style>
@@ -3109,6 +3211,31 @@ export default function GradesDirectPrintModal({
                 <option value="portrait">↕️ بالطول (A4 Portrait)</option>
               </select>
             </div>
+
+            {/* Page Range Filter */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <label style={{ fontSize: '12px', fontWeight: '800', color: 'var(--color-text-secondary)' }}>
+                📄 نطاق الصفحات (اختياري):
+              </label>
+              <input
+                type="text"
+                className="text-field"
+                placeholder="مثال: 1-5 أو 1, 3, 7 (فارغ للكل)"
+                value={pageRange}
+                onChange={(e) => setPageRange(e.target.value)}
+                style={{
+                  height: '40px',
+                  padding: '0 10px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--color-border)',
+                  backgroundColor: 'var(--color-surface, #fff)',
+                  color: 'var(--color-text-primary)',
+                  fontWeight: '700',
+                  fontSize: '13px',
+                  minWidth: '180px'
+                }}
+              />
+            </div>
           </div>
 
           {/* Step 3: Live Complete Table Preview inside Modal */}
@@ -3211,7 +3338,30 @@ export default function GradesDirectPrintModal({
           >
             🔍 معاينة الكشف ملء الشاشة
           </button>
-          <div style={{ display: 'flex', gap: '10px' }}>
+          <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <span style={{ fontSize: '12px', fontWeight: '800', color: 'var(--color-text-secondary)' }}>
+                📄 نطاق الصفحات:
+              </span>
+              <input
+                type="text"
+                placeholder="مثال: 1-5 أو 1, 3, 7"
+                value={pageRange}
+                onChange={(e) => setPageRange(e.target.value)}
+                style={{
+                  height: '38px',
+                  padding: '0 10px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--color-border)',
+                  backgroundColor: 'var(--color-surface, #fff)',
+                  color: 'var(--color-text-primary)',
+                  fontWeight: '600',
+                  fontSize: '12px',
+                  width: '180px'
+                }}
+                title="اتركه فارغاً لطباعة كافة صفحات الكشف"
+              />
+            </div>
             <button
               type="button"
               onClick={onClose}

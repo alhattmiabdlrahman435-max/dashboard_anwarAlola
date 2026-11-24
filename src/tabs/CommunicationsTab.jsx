@@ -132,6 +132,8 @@ export default function CommunicationsTab() {
   const [modalNotificationContent, setModalNotificationContent] = useState("");
   const [studentSearchText, setStudentSearchText] = useState("");
   const [teacherSearchText, setTeacherSearchText] = useState("");
+  const [selectedStudentIds, setSelectedStudentIds] = useState(() => new Set());
+  const [isMultiStudentMode, setIsMultiStudentMode] = useState(false);
 
   // Derived effective values with existence validation during render
   const hasSelectedGrade = classesList.includes(modalNotificationGrade);
@@ -193,6 +195,8 @@ export default function CommunicationsTab() {
     setModalStudentSection("");
     setStudentSearchText("");
     setTeacherSearchText("");
+    setSelectedStudentIds(new Set());
+    setIsMultiStudentMode(false);
     setShowNotificationModal(true);
   };
 
@@ -313,7 +317,19 @@ export default function CommunicationsTab() {
 
     // Strict recipient validation: the exact student / teacher must be chosen explicitly
     if (modalNotificationType === "student") {
-      if (!modalStudentGrade || !modalStudentSection || !selectedStudentObj) {
+      if (isMultiStudentMode) {
+        if (!modalStudentGrade || !modalStudentSection || selectedStudentIds.size === 0) {
+          if (setToastMessage) {
+            setToastMessage(
+              lang === "ar"
+                ? "يرجى تحديد الصف والشعبة واختيار طالب واحد على الأقل"
+                : "Please select grade, section and at least one student",
+            );
+            setTimeout(() => setToastMessage(""), 4000);
+          }
+          return;
+        }
+      } else if (!modalStudentGrade || !modalStudentSection || !selectedStudentObj) {
         if (setToastMessage) {
           setToastMessage(
             lang === "ar"
@@ -341,13 +357,25 @@ export default function CommunicationsTab() {
     let extraDetails = {};
 
     if (modalNotificationType === "student") {
-      const targetStudent = selectedStudentObj;
-      extraDetails = {
-        studentId: Number(targetStudent.id),
-        studentName: targetStudent.name,
-        studentNameEn: targetStudent.nameEn,
-        grade: `${targetStudent.grade || modalStudentGrade} - ${targetStudent.section || modalStudentSection}`,
-      };
+      if (isMultiStudentMode) {
+        const studentIdsArr = Array.from(selectedStudentIds).map(Number);
+        const firstStudent = students.find((s) => Number(s.id) === studentIdsArr[0]);
+        extraDetails = {
+          studentIds: studentIdsArr,
+          studentId: studentIdsArr[0],
+          studentName: firstStudent?.name || '',
+          studentNameEn: firstStudent?.nameEn || '',
+          grade: `${modalStudentGrade} - ${modalStudentSection}`,
+        };
+      } else {
+        const targetStudent = selectedStudentObj;
+        extraDetails = {
+          studentId: Number(targetStudent.id),
+          studentName: targetStudent.name,
+          studentNameEn: targetStudent.nameEn,
+          grade: `${targetStudent.grade || modalStudentGrade} - ${targetStudent.section || modalStudentSection}`,
+        };
+      }
     } else if (modalNotificationType === "class") {
       const targetClassObj = (classes || []).find(
         (c) => (c.name || `${c.grade} - ${c.section}`) === selectedGrade,
@@ -2256,11 +2284,37 @@ export default function CommunicationsTab() {
                       </select>
                     </div>
 
-                    {/* Step 3: Student name */}
-                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                      <label style={{ fontSize: "11.5px", fontWeight: "700" }}>
-                        3️⃣ 🔍 {t.selectStudent}
-                      </label>
+                    {/* Step 3: Student name / Multi-student selection */}
+                    <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                        <label style={{ fontSize: "11.5px", fontWeight: "700" }}>
+                          3️⃣ 🔍 {t.selectStudent}
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsMultiStudentMode((v) => !v);
+                            setSelectedStudentIds(new Set());
+                          }}
+                          disabled={!modalStudentGrade || !modalStudentSection}
+                          style={{
+                            background: isMultiStudentMode ? "#0284c7" : "#f1f5f9",
+                            color: isMultiStudentMode ? "#ffffff" : "#475569",
+                            border: `1px solid ${isMultiStudentMode ? "#0284c7" : "#cbd5e1"}`,
+                            padding: "3px 8px",
+                            borderRadius: "6px",
+                            fontSize: "11px",
+                            fontWeight: 700,
+                            cursor: (!modalStudentGrade || !modalStudentSection) ? "not-allowed" : "pointer",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "4px"
+                          }}
+                        >
+                          <span>{isMultiStudentMode ? "☑️ نمط التحديد المتعدد (نشط)" : "➕ تحديد أكثر من طالب"}</span>
+                        </button>
+                      </div>
+
                       <input
                         type="text"
                         placeholder={
@@ -2278,46 +2332,194 @@ export default function CommunicationsTab() {
                           padding: "0 10px",
                         }}
                       />
-                      <select
-                        value={selectedStudentId}
-                        onChange={(e) =>
-                          setModalNotificationStudentId(e.target.value)
-                        }
-                        disabled={!modalStudentGrade || !modalStudentSection}
-                        className="text-field"
-                        required
-                        style={{
-                          minHeight: "45px",
-                          fontSize: "14px",
-                          padding: "0 12px",
-                          boxSizing: "border-box",
-                          lineHeight: "normal",
-                        }}
-                      >
-                        <option value="">
-                          {!modalStudentGrade || !modalStudentSection
-                            ? lang === "ar"
-                              ? "-- حدد الصف والشعبة أولاً --"
-                              : "-- Select grade & section first --"
-                            : filteredStudentsList.length === 0
+
+                      {!isMultiStudentMode ? (
+                        <select
+                          value={selectedStudentId}
+                          onChange={(e) =>
+                            setModalNotificationStudentId(e.target.value)
+                          }
+                          disabled={!modalStudentGrade || !modalStudentSection}
+                          className="text-field"
+                          required
+                          style={{
+                            minHeight: "45px",
+                            fontSize: "14px",
+                            padding: "0 12px",
+                            boxSizing: "border-box",
+                            lineHeight: "normal",
+                          }}
+                        >
+                          <option value="">
+                            {!modalStudentGrade || !modalStudentSection
                               ? lang === "ar"
-                                ? "-- لا يوجد طلاب مطابقون --"
-                                : "-- No matching students --"
-                              : lang === "ar"
-                                ? "-- اختر الطالب --"
-                                : "-- Select student --"}
-                        </option>
-                        {filteredStudentsList.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {lang === "ar" ? s.name : s.nameEn || s.name} — {s.grade} -{" "}
-                            {s.section}
+                                ? "-- حدد الصف والشعبة أولاً --"
+                                : "-- Select grade & section first --"
+                              : filteredStudentsList.length === 0
+                                ? lang === "ar"
+                                  ? "-- لا يوجد طلاب مطابقون --"
+                                  : "-- No matching students --"
+                                : lang === "ar"
+                                  ? "-- اختر الطالب --"
+                                  : "-- Select student --"}
                           </option>
-                        ))}
-                      </select>
+                          {filteredStudentsList.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {lang === "ar" ? s.name : s.nameEn || s.name} — {s.grade} -{" "}
+                              {s.section}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <div style={{
+                          border: "1px solid #cbd5e1",
+                          borderRadius: "8px",
+                          background: "#ffffff",
+                          padding: "8px",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "6px"
+                        }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid #f1f5f9", paddingBottom: "6px" }}>
+                            <div style={{ display: "flex", gap: "6px" }}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const allIds = new Set(filteredStudentsList.map((s) => Number(s.id)));
+                                  setSelectedStudentIds(allIds);
+                                }}
+                                style={{
+                                  fontSize: "11px",
+                                  padding: "2px 8px",
+                                  borderRadius: "4px",
+                                  border: "1px solid #94a3b8",
+                                  background: "#f8fafc",
+                                  cursor: "pointer",
+                                  fontWeight: 600
+                                }}
+                              >
+                                {lang === "ar" ? "تحديد الكل" : "Select All"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedStudentIds(new Set())}
+                                style={{
+                                  fontSize: "11px",
+                                  padding: "2px 8px",
+                                  borderRadius: "4px",
+                                  border: "1px solid #94a3b8",
+                                  background: "#f8fafc",
+                                  cursor: "pointer",
+                                  fontWeight: 600
+                                }}
+                              >
+                                {lang === "ar" ? "إلغاء التحديد" : "Deselect All"}
+                              </button>
+                            </div>
+                            <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#0284c7" }}>
+                              {lang === "ar" ? `تم تحديد (${selectedStudentIds.size}) طالباً` : `Selected (${selectedStudentIds.size})`}
+                            </span>
+                          </div>
+
+                          <div style={{ maxHeight: "160px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "4px" }}>
+                            {filteredStudentsList.length === 0 ? (
+                              <div style={{ fontSize: "12px", color: "#64748b", padding: "8px", textAlign: "center" }}>
+                                {lang === "ar" ? "لا يوجد طلاب في هذه الشعبة" : "No students in this section"}
+                              </div>
+                            ) : (
+                              filteredStudentsList.map((s) => {
+                                const isChecked = selectedStudentIds.has(Number(s.id));
+                                return (
+                                  <label
+                                    key={s.id}
+                                    style={{
+                                      display: "flex",
+                                      alignItems: "center",
+                                      gap: "8px",
+                                      padding: "4px 8px",
+                                      borderRadius: "6px",
+                                      background: isChecked ? "#f0f9ff" : "transparent",
+                                      cursor: "pointer",
+                                      fontSize: "12.5px"
+                                    }}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={isChecked}
+                                      onChange={(e) => {
+                                        const next = new Set(selectedStudentIds);
+                                        if (e.target.checked) next.add(Number(s.id));
+                                        else next.delete(Number(s.id));
+                                        setSelectedStudentIds(next);
+                                      }}
+                                    />
+                                    <span style={{ fontWeight: isChecked ? 700 : 500 }}>
+                                      {lang === "ar" ? s.name : s.nameEn || s.name}
+                                    </span>
+                                    {s.academic_number && (
+                                      <span style={{ fontSize: "11px", color: "#94a3b8" }}>
+                                        ({s.academic_number})
+                                      </span>
+                                    )}
+                                  </label>
+                                );
+                              })
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     {/* Confirmation of the exact recipient */}
-                    {selectedStudentObj ? (
+                    {isMultiStudentMode ? (
+                      selectedStudentIds.size > 0 ? (
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: "8px",
+                            padding: "10px 12px",
+                            borderRadius: "10px",
+                            background: "rgba(16, 185, 129, 0.08)",
+                            border: "1.5px solid rgba(16, 185, 129, 0.35)",
+                            fontSize: "12.5px",
+                            fontWeight: "700",
+                            color: "#047857",
+                            flexWrap: "wrap",
+                          }}
+                        >
+                          <CheckCircle2 size={16} />
+                          <span>
+                            {lang === "ar"
+                              ? `سيصل الإشعار إلى أولياء أمور (${selectedStudentIds.size}) طالباً محددين في شعبة:`
+                              : `The notification will be sent to parents of (${selectedStudentIds.size}) students in:`}
+                          </span>
+                          <strong>{modalStudentGrade} - {modalStudentSection}</strong>
+                        </div>
+                      ) : (
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: "8px",
+                            padding: "10px 12px",
+                            borderRadius: "10px",
+                            background: "rgba(217, 119, 6, 0.08)",
+                            border: "1.5px solid rgba(217, 119, 6, 0.35)",
+                            fontSize: "12px",
+                            fontWeight: "700",
+                            color: "#b45309",
+                          }}
+                        >
+                          <AlertCircle size={16} />
+                          <span>
+                            {lang === "ar"
+                              ? "حدد طالباً واحداً على الأقل من قائمة الطلاب أعلاه قبل الإرسال."
+                              : "Select at least one student from the list above before sending."}
+                          </span>
+                        </div>
+                      )
+                    ) : selectedStudentObj ? (
                       <div
                         style={{
                           display: "flex",
@@ -2731,9 +2933,9 @@ export default function CommunicationsTab() {
                   style={{
                     fontSize: "10.5px",
                     fontWeight: "700",
-                    background: "rgba(16, 185, 129, 0.12)",
-                    color: "#059669",
-                    border: "1px solid rgba(16, 185, 129, 0.25)",
+                    background: notif.is_read ? "rgba(14, 165, 233, 0.12)" : "rgba(100, 116, 139, 0.12)",
+                    color: notif.is_read ? "#0284c7" : "#475569",
+                    border: notif.is_read ? "1px solid rgba(14, 165, 233, 0.3)" : "1px solid rgba(100, 116, 139, 0.25)",
                     padding: "2px 8px",
                     borderRadius: "10px",
                     marginInlineStart: "8px",
@@ -2742,9 +2944,14 @@ export default function CommunicationsTab() {
                     gap: "3px",
                     verticalAlign: "middle",
                   }}
+                  title={notif.is_read ? (lang === "ar" ? "تمت قراءة الإشعار" : "Read") : (lang === "ar" ? "مسجّل في قاعدة بيانات النظام" : "Registered in system database")}
                 >
                   <Check size={11} strokeWidth={2.5} />
-                  <span>{lang === "ar" ? "تم الإرسال" : "Sent"}</span>
+                  <span>
+                    {lang === "ar"
+                      ? (notif.is_read ? "تمت القراءة" : "مسجّل بالنظام")
+                      : (notif.is_read ? "Read" : "Registered")}
+                  </span>
                 </span>
               </h4>
 

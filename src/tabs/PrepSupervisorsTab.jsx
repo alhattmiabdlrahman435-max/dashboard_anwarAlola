@@ -508,7 +508,7 @@ export default function PrepSupervisorsTab() {
 
     <div class="sr-title-bar">
       <div class="sr-meta-bar">
-        <div class="sr-meta-item">العام الدراسي: <strong>1447-1448هـ (2025-2026م)</strong></div>
+        <div class="sr-meta-item">العام الدراسي: <strong>${localStorage.getItem('selected_academic_year_label') || ''}</strong></div>
         <div class="sr-meta-item">إجمالي مشرفي التحضير: <strong>${supervisorsToPrint.length} مشرف</strong></div>
         <div class="sr-meta-item">التاريخ: <strong>${todayStr}</strong></div>
       </div>

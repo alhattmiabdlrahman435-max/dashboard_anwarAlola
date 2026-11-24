@@ -229,13 +229,29 @@ class NotificationController extends Controller implements HasMiddleware
             'title' => 'required|string',
             'content' => 'required|string',
             'target_type' => 'required|string|in:all_users,all_parents,by_class,by_student,all_teachers,specific_teacher',
-            'target_id' => 'nullable|integer|required_if:target_type,by_class,by_student,specific_teacher',
+            'target_id' => 'nullable|integer|required_if:target_type,by_class,specific_teacher',
+            'student_ids' => 'nullable|array',
+            'student_ids.*' => 'integer',
         ]);
 
-        // The exact recipient must exist: never fall back to another student / class / teacher
-        if ($request->target_type === 'by_student' && !Student::whereKey($request->target_id)->exists()) {
-            return response()->json(['success' => false, 'message' => 'الطالب المحدد غير موجود.'], 422);
+        $studentIds = [];
+        if ($request->target_type === 'by_student') {
+            if ($request->has('student_ids') && is_array($request->input('student_ids')) && count($request->input('student_ids')) > 0) {
+                $studentIds = array_map('intval', $request->input('student_ids'));
+            } elseif ($request->filled('target_id')) {
+                $studentIds = [(int)$request->target_id];
+            }
+
+            if (empty($studentIds)) {
+                return response()->json(['success' => false, 'message' => 'يرجى تحديد طالب واحد على الأقل.'], 422);
+            }
+
+            $existingCount = Student::whereIn('id', $studentIds)->count();
+            if ($existingCount !== count($studentIds)) {
+                return response()->json(['success' => false, 'message' => 'أحد الطلاب المحددين غير موجود في النظام.'], 422);
+            }
         }
+
         if ($request->target_type === 'by_class' && !\App\Models\SchoolClass::whereKey($request->target_id)->exists()) {
             return response()->json(['success' => false, 'message' => 'الصف المحدد غير موجود.'], 422);
         }
@@ -250,14 +266,58 @@ class NotificationController extends Controller implements HasMiddleware
                 return response()->json(['success' => false, 'message' => 'غير مصرح لك بنشر إشعار لهذا الصف الدراسي.'], 403);
             }
             if ($request->target_type === 'by_student') {
-                $student = Student::find($request->target_id);
-                if ($student && !in_array($student->class_id, $scopedClassIds)) {
-                    return response()->json(['success' => false, 'message' => 'غير مصرح لك بنشر إشعار لهذا الطالب.'], 403);
+                $unauthorized = Student::whereIn('id', $studentIds)
+                    ->whereNotIn('class_id', $scopedClassIds)
+                    ->exists();
+                if ($unauthorized) {
+                    return response()->json(['success' => false, 'message' => 'غير مصرح لك بنشر إشعار لبعض الطلاب المحددين.'], 403);
                 }
             }
             if (in_array($request->target_type, ['all_users', 'all_parents', 'all_teachers', 'specific_teacher'])) {
                 return response()->json(['success' => false, 'message' => 'غير مصرح لك بنشر إشعارات عامة لجميع المعلمين أو أولياء الأمور.'], 403);
             }
+        }
+
+        // Multi-student dispatch if multiple students selected
+        if ($request->target_type === 'by_student' && count($studentIds) > 1) {
+            $createdNotifications = [];
+            $students = Student::whereIn('id', $studentIds)->get();
+            foreach ($students as $st) {
+                $notif = Notification::create([
+                    'title' => $request->input('title'),
+                    'content' => $request->input('content'),
+                    'type' => 'broadcast',
+                    'source' => Notification::SOURCE_ADMIN,
+                    'is_read' => false,
+                    'student_id' => $st->id,
+                    'class_id' => $st->class_id,
+                    'teacher_id' => null,
+                ]);
+                $createdNotifications[] = $notif;
+                \App\Events\NotificationsChanged::safeDispatch('created', $notif->id);
+
+                $tokens = $this->collectTargetTokens('by_student', $st->id, $st->class_id, null);
+                foreach ($tokens as $token) {
+                    \App\Services\FcmService::sendNotification(
+                        $token,
+                        $request->input('title'),
+                        $request->input('content'),
+                        [
+                            'type' => 'notifications',
+                            'id' => (string)$notif->id,
+                        ]
+                    );
+                }
+            }
+
+            return response()->json([
+                'success' => true,
+                'message' => 'تم بث الإشعار بنجاح إلى (' . count($createdNotifications) . ') من الطلاب وأولياء أمورهم',
+                'count' => count($createdNotifications),
+                'notifications' => array_map(function($n) {
+                    return ['id' => $n->id, 'student_id' => $n->student_id];
+                }, $createdNotifications),
+            ], 201);
         }
 
         $studentId = null;

@@ -282,9 +282,11 @@ class VicePrincipalController extends Controller implements HasMiddleware
                     }
                 }
                 $classIds = array_unique($classIds);
-                SupervisorClass::where('supervisor_id', $vp->id)->delete();
+                $yearId = \App\Services\AcademicYearService::resolveId($request);
+                SupervisorClass::forAcademicYear($yearId)->where('supervisor_id', $vp->id)->delete();
                 foreach ($classIds as $cid) {
                     SupervisorClass::create([
+                        'academic_year_id' => $yearId,
                         'supervisor_id' => $vp->id,
                         'class_id'      => $cid
                     ]);

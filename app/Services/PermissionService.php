@@ -12,9 +12,37 @@ class PermissionService
      */
     public static function can(User $user, string $module, string $action): bool
     {
-        // Admin always has full access
-        if ($user->role === 'admin') {
+        // Admin / Super Admin always has full access
+        if (in_array($user->role, ['admin', 'super_admin'], true)) {
             return true;
+        }
+
+        // Restricted governance modules: NEVER granted via generic role fallbacks
+        if (in_array($module, ['academicYears', 'gradeLocks', 'financialLocks'], true)) {
+            if (!in_array($user->role, ['supervisor', 'vice_principal'], true)) {
+                return false;
+            }
+            $permissions = $user->permissions;
+            if (empty($permissions)) {
+                return false;
+            }
+            // Reopening an archived year requires explicit 'reopen' permission (not implicit full_access)
+            if ($module === 'academicYears' && $action === 'reopen') {
+                $ayPerms = $permissions['academicYears'] ?? null;
+                $actions = is_array($ayPerms)
+                    ? (array_is_list($ayPerms) ? $ayPerms : ($ayPerms['actions'] ?? []))
+                    : [];
+                return in_array('reopen', $actions, true);
+            }
+            if (!empty($permissions['full_access'])) {
+                return true;
+            }
+            $modulePerms = $permissions[$module] ?? null;
+            if (!is_array($modulePerms)) {
+                return false;
+            }
+            $actions = array_is_list($modulePerms) ? $modulePerms : ($modulePerms['actions'] ?? []);
+            return in_array($action, $actions, true);
         }
 
         // Parents permissions

@@ -271,9 +271,6 @@ export default function StudentsTab() {
 <head>
 <meta charset="UTF-8">
 <title>${rosterTitle} - ${className}</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&family=Almarai:wght@400;700;800&display=swap" rel="stylesheet">
 <style>
   @page {
     size: A4 portrait;
@@ -489,7 +486,7 @@ export default function StudentsTab() {
     <div class="sr-title-bar">
       <div class="sr-meta-bar">
         <div class="sr-meta-item">الفصل الدراسي: <strong>${className}</strong></div>
-        <div class="sr-meta-item">العام الدراسي: <strong>1447-1448هـ (2025-2026م)</strong></div>
+        <div class="sr-meta-item">العام الدراسي: <strong>${localStorage.getItem('selected_academic_year_label') || ''}</strong></div>
         <div class="sr-meta-item">إجمالي الطلاب: <strong>${classStudents.length} طالب</strong></div>
         <div class="sr-meta-item">التاريخ: <strong>${todayStr}</strong></div>
       </div>

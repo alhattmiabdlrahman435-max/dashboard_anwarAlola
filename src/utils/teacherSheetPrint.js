@@ -21,7 +21,7 @@ export const DEFAULT_SHEET_OPTIONS = {
   orientation: 'portrait',      // portrait | landscape
   rowsMode: 'fixed',            // fixed (عدد ثابت من الصفوف مع صفوف فارغة) | students (بعدد الطلاب فقط)
   rowsPerPage: 35,
-  title: 'استمارة رصد شهر',
+  title: 'كشف رصد شهر',
   subtitle: '(روضة – تمهيدي – أساسي – ثانوي)',
   showMonthTerm: true,
   showHeaderMeta: true,         // التاريخ والعام الدراسي والفترة في الترويسة
@@ -30,11 +30,38 @@ export const DEFAULT_SHEET_OPTIONS = {
   showSignature: true,
   signatureLabel: 'التوقيع',
   studentOrder: 'dashboard',    // dashboard (كما في لوحة التحكم) | code (برقم القيد)
+  pageRange: '',                // نطاق الصفحات المراد طباعتها (مثلاً 1-10 أو 1,3,5 أو فارغ للكل)
 };
 
 // أبعاد الصفحة المتاحة بعد الهوامش (مم)
 const PAGE = { portrait: { w: 198, h: 285 }, landscape: { w: 285, h: 198 } };
 const FIXED_MM = 54; // ترويسة + عنوان + بيانات + رأس الجدول + التوقيع
+
+export function parsePageSelection(input, totalCount) {
+  if (!input || !String(input).trim()) return [];
+  const clean = String(input)
+    .replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))
+    .replace(/،/g, ',');
+  const set = new Set();
+  clean.split(',').forEach((part) => {
+    const token = part.trim();
+    if (!token) return;
+    if (token.includes('-')) {
+      const [aStr, bStr] = token.split('-').map((x) => x.trim());
+      const a = parseInt(aStr, 10);
+      const b = parseInt(bStr, 10);
+      if (Number.isFinite(a) && Number.isFinite(b)) {
+        const start = Math.max(1, Math.min(a, b));
+        const end = Math.min(totalCount, Math.max(a, b));
+        for (let i = start; i <= end; i++) set.add(i - 1);
+      }
+    } else {
+      const n = parseInt(token, 10);
+      if (Number.isFinite(n) && n >= 1 && n <= totalCount) set.add(n - 1);
+    }
+  });
+  return Array.from(set).sort((a, b) => a - b);
+}
 
 export const maxRowsFor = (orientation) => Math.floor((PAGE[orientation].h - FIXED_MM) / 5);
 
@@ -43,6 +70,7 @@ export function normalizeOptions(raw) {
   o.orientation = o.orientation === 'landscape' ? 'landscape' : 'portrait';
   const cols = (o.columns || []).filter((k) => SHEET_COLUMNS.some((c) => c.key === k));
   o.columns = cols;
+  o.pageRange = typeof o.pageRange === 'string' ? o.pageRange.trim() : '';
   const max = maxRowsFor(o.orientation);
   o.rowsPerPage = Math.min(max, Math.max(5, parseInt(o.rowsPerPage, 10) || DEFAULT_SHEET_OPTIONS.rowsPerPage));
   return o;
@@ -64,7 +92,7 @@ export function buildTeacherSheetsHtml({ sheets, monthLabel, calendarMonthName, 
   const nameWidth = activeCols.length <= 5 ? 38 : 30;
   const dataColsHtml = activeCols.map((c) => `<th>${esc(c.label)}${c.max ? `<br><small>(${c.max})</small>` : ''}</th>`).join('');
 
-  let out = '';
+  let pagesList = [];
   sheets.forEach((sheet) => {
     const students = sheet.students || [];
     const pages = Math.max(1, Math.ceil(students.length / rowsPerPage));
@@ -77,7 +105,7 @@ export function buildTeacherSheetsHtml({ sheets, monthLabel, calendarMonthName, 
         const st = slice[i];
         rows += `<tr><td>${p * rowsPerPage + i + 1}</td>${o.showCode ? `<td>${st ? esc(st.code || '') : ''}</td>` : ''}<td class="nm">${st ? esc(st.name) : ''}</td>${activeCols.map(() => '<td></td>').join('')}</tr>`;
       }
-      out += `<div class="page">
+      pagesList.push(`<div class="page">
         ${o.showHeaderMeta ? `<div class="hd">
           <div class="hr"><div>الجمهورية اليمنية</div><div>وزارة التربية والتعليم</div><div><b>رياض ومدارس أنوار العلى الدولية النموذجية</b></div></div>
           <div class="hc"><img src="${SLOGAN_BASE64}" alt="" /></div>
@@ -93,9 +121,18 @@ export function buildTeacherSheetsHtml({ sheets, monthLabel, calendarMonthName, 
         <table><thead><tr><th style="width:5%">م</th>${o.showCode ? '<th style="width:9%">رقم القيد</th>' : ''}<th style="width:${nameWidth}%">اسم الطالب</th>${dataColsHtml}</tr></thead>
         <tbody>${rows}</tbody></table>
         ${(o.showSignature || pages > 1) ? `<div class="sig"><div>${o.showSignature ? `${esc(o.signatureLabel)}: ........................................` : ''}</div>${pages > 1 ? `<div class="pg">صفحة ${p + 1} من ${pages}</div>` : ''}</div>` : ''}
-      </div>`;
+      </div>`);
     }
   });
+
+  if (o.pageRange && String(o.pageRange).trim()) {
+    const selectedIndices = parsePageSelection(o.pageRange, pagesList.length);
+    if (selectedIndices.length > 0) {
+      pagesList = selectedIndices.map((i) => pagesList[i]).filter(Boolean);
+    }
+  }
+
+  const out = pagesList.join('');
   return `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>استمارة رصد</title><style>
     @page{size:A4 ${o.orientation};margin:6mm}
     *{box-sizing:border-box}

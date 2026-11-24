@@ -16,7 +16,15 @@ class DashboardController extends Controller
     {
         $today = now()->format('Y-m-d');
         $user = $request->user();
+        $yearId = \App\Services\AcademicYearService::resolveId($request);
         $scopedClassIds = $user ? \App\Services\PermissionService::getScopedClassIds($user, 'students') : null;
+
+        $enrollmentQuery = \App\Models\StudentEnrollment::query()
+            ->when($yearId, fn($q) => $q->where('academic_year_id', $yearId));
+        if ($scopedClassIds !== null) {
+            $enrollmentQuery->whereIn('class_id', $scopedClassIds);
+        }
+        $hasYearEnrollments = $yearId && \App\Models\StudentEnrollment::where('academic_year_id', $yearId)->exists();
 
         $studentQuery = Student::query();
         $classQuery = SchoolClass::query();
@@ -25,17 +33,19 @@ class DashboardController extends Controller
             $classQuery->whereIn('id', $scopedClassIds);
         }
 
-        // Basic Aggregates
-        $totalStudents = (clone $studentQuery)->count();
+        // Basic Aggregates (scoped by academic year enrollments when present)
+        $totalStudents = $hasYearEnrollments ? (clone $enrollmentQuery)->count() : (clone $studentQuery)->count();
         $totalClasses = (clone $classQuery)->count();
         $totalTeachers = $scopedClassIds !== null
-            ? User::teachers()->whereHas('teacherSubjects', fn($q) => $q->whereIn('class_id', $scopedClassIds))->count()
+            ? User::teachers()->whereHas('teacherSubjects', fn($q) => $q->forAcademicYear($yearId)->whereIn('class_id', $scopedClassIds))->count()
             : User::teachers()->count();
 
-        $scopedStudentIds = $scopedClassIds !== null ? (clone $studentQuery)->pluck('id')->toArray() : null;
+        $scopedStudentIds = $hasYearEnrollments
+            ? (clone $enrollmentQuery)->pluck('student_id')->toArray()
+            : ($scopedClassIds !== null ? (clone $studentQuery)->pluck('id')->toArray() : null);
 
         // Attendance stats
-        $attendanceQuery = Attendance::forAcademicYear()->where('record_date', $today);
+        $attendanceQuery = Attendance::forAcademicYear($yearId)->where('record_date', $today);
         if ($scopedStudentIds !== null) {
             $attendanceQuery->whereIn('student_id', $scopedStudentIds);
         }
@@ -43,16 +53,18 @@ class DashboardController extends Controller
         $absentToday = (clone $attendanceQuery)->where('status', 'absent')->count();
         $lateToday = (clone $attendanceQuery)->where('status', 'late')->count();
 
-        // Pending absences
-        $absencesQuery = AbsenceRequest::where('status', 'pending');
+        // Pending absences (scoped by academic year)
+        $absencesQuery = AbsenceRequest::forAcademicYear($yearId)->where('status', 'pending');
         if ($scopedStudentIds !== null) {
             $absencesQuery->whereIn('student_id', $scopedStudentIds);
         }
         $pendingAbsences = $absencesQuery->count();
 
-        // Finance stats
-        $totalRequired = (float)(clone $studentQuery)->sum('tuition_fee');
-        $paymentsQuery = \App\Models\Payment::forAcademicYear();
+        // Finance stats (scoped by academic year)
+        $totalRequired = $hasYearEnrollments
+            ? (float) (clone $enrollmentQuery)->sum('tuition_fee')
+            : (float) (clone $studentQuery)->sum('tuition_fee');
+        $paymentsQuery = \App\Models\Payment::forAcademicYear($yearId);
         if ($scopedStudentIds !== null) {
             $paymentsQuery->whereIn('student_id', $scopedStudentIds);
         }

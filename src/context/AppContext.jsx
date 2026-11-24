@@ -459,6 +459,7 @@ export const AppProvider = ({ children }) => {
                 const monthKey = g.month; // 'm1', 'm2', 'm3', or 'final'
                 if (monthKey === 'final') {
                   gradesMap[termKey][subjName].finalExam = Number(g.final_exam) || 0;
+                  gradesMap[termKey][subjName].final_recorded = true;
                   if (g.coursework !== undefined && g.coursework !== null) {
                     gradesMap[termKey][subjName].coursework = Number(g.coursework);
                   }
@@ -470,19 +471,27 @@ export const AppProvider = ({ children }) => {
                     oral: Number(g.oral_grade) || 0,
                     written: Number(g.wrt_grade) || 0,
                   };
+                  gradesMap[termKey][subjName][`${monthKey}_recorded`] = true;
                 }
               }
             });
 
             setDetailedGrades((prev) => {
-              const filtered = prev.filter(item => item.studentId !== selectedGradeStudentId);
+              const existing = prev.find((item) => Number(item.studentId) === Number(selectedGradeStudentId));
+              const mergedGrades = existing?.grades
+                ? {
+                    term1: { ...(existing.grades.term1 || {}), ...gradesMap.term1 },
+                    term2: { ...(existing.grades.term2 || {}), ...gradesMap.term2 },
+                  }
+                : gradesMap;
+              const filtered = prev.filter((item) => Number(item.studentId) !== Number(selectedGradeStudentId));
               return [
                 ...filtered,
                 {
-                  studentId: selectedGradeStudentId,
-                  studentName: "",
-                  grades: gradesMap,
-                }
+                  studentId: Number(selectedGradeStudentId),
+                  studentName: existing?.studentName || "",
+                  grades: mergedGrades,
+                },
               ];
             });
           }
@@ -712,7 +721,10 @@ export const AppProvider = ({ children }) => {
   }, [lang, setToastMessage]);
 
   const getStudentDetailedGrades = useCallback((studentId, subject, term) => {
-    const record = detailedGrades.find((r) => r.studentId === studentId);
+    const numId = Number(studentId);
+    const record = detailedGrades.find(
+      (r) => r.studentId === studentId || (!Number.isNaN(numId) && Number(r.studentId) === numId)
+    );
     if (!record || !record.grades[term] || !record.grades[term][subject]) {
       return defaultDetailedGradeObj(0, 0, 0, 0, 0, 0);
     }
@@ -767,13 +779,16 @@ export const AppProvider = ({ children }) => {
 
           if (monthKey === "finalExam") {
             subjectGrades.finalExam = num;
+            subjectGrades.final_recorded = true;
           } else if (monthKey === "coursework") {
             subjectGrades.coursework = num;
+            subjectGrades.final_recorded = true;
           } else {
             subjectGrades[monthKey] = {
               ...(subjectGrades[monthKey] || { homework: 0, attendance: 0, behavior: 0, oral: 0, written: 0 }),
               [field]: num,
             };
+            subjectGrades[`${monthKey}_recorded`] = true;
           }
 
           termGrades[subject] = subjectGrades;

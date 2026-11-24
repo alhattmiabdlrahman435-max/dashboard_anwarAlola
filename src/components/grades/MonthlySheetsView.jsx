@@ -1,11 +1,12 @@
-import { memo, useEffect, useMemo, useState } from 'react';
-import { Printer, UserCheck } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Printer, UserCheck, MoreVertical } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useStudents } from '../../contexts/Students/useStudents';
 import { useSubjects } from '../../contexts/Subjects/useSubjects';
 import { useClasses } from '../../contexts/Classes/useClasses';
 import { useAuth } from '../../contexts/Auth/useAuth';
-import { calculateMonthTotal } from '../../utils/gradesHelper';
+import { calculateMonthTotal, calculateMonthCoursework, compareArabicNames, toWesternDigits } from '../../utils/gradesHelper';
 import GradeInput from './GradeInput';
 import { printTeacherSheets, normalizeOptions } from '../../utils/teacherSheetPrint';
 import TeacherSheetOptionsModal from './TeacherSheetOptionsModal';
@@ -27,6 +28,8 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
     handleDetailedGradeChange: handleDetailedGradeChangeContext,
     canAction,
     fetchClassGrades,
+    triggerConfirm,
+    setToastMessage,
   } = useApp();
 
   const { students } = useStudents();
@@ -55,7 +58,7 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
         if (targetClassId && s.class_id && Number(s.class_id) === Number(targetClassId)) return true;
         return `${s.grade} - ${s.section}` === selectedClass || `${s.grade_ar} - ${s.section_ar}` === selectedClass;
       })
-      .sort((a, b) => (a.name || a.name_ar || '').localeCompare(b.name || b.name_ar || '', 'ar'));
+      .sort((a, b) => compareArabicNames(a.name || a.name_ar || '', b.name || b.name_ar || ''));
   }, [students, selectedClass, targetClassId]);
 
   const subjectName = useMemo(() => {
@@ -100,63 +103,148 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
   const otherSubjects = (subjects || []).filter((x) => (x.name || x.name_ar) !== subjectName);
 
   const runSheetOp = async (url, body, confirmMsg) => {
-    if (!targetClassId || !subjectId) { window.alert('تعذر تحديد الصف أو المادة.'); return; }
-    if (!window.confirm(confirmMsg)) return;
-    setBusy(true);
-    try {
-      const res = await api.post(url, { class_id: Number(targetClassId), term: selectedGradeTerm, month: selectedMonth, ...body });
-      window.alert(res?.message || res?.data?.message || 'تمت العملية.');
-      await fetchClassGrades?.(targetClassId);
-      setBusy(false);
-    } catch (e) {
-      window.alert(e?.message || e?.response?.data?.message || 'فشلت العملية.');
-      setBusy(false);
+    if (!targetClassId || !subjectId) {
+      setToastMessage?.('تعذر تحديد الصف أو المادة.');
+      return;
     }
+    triggerConfirm({
+      title: 'تأكيد العملية',
+      message: confirmMsg,
+      type: 'danger',
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          const res = await api.post(url, { class_id: Number(targetClassId), term: selectedGradeTerm, month: selectedMonth, ...body });
+          setToastMessage?.(res?.message || res?.data?.message || 'تمت العملية بنجاح.');
+          await fetchClassGrades?.(targetClassId);
+        } catch (e) {
+          setToastMessage?.(e?.message || e?.response?.data?.message || 'فشلت العملية.');
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
   };
 
   const handleClearSheet = () => runSheetOp(
     '/api/grades/clear-sheet',
     { subject_id: subjectId },
-    `سيتم مسح جميع درجات مادة (${subjectName}) للصف (${selectedClass}) في ${monthLabel} - ${termLabel}.
-لا يمكن التراجع عن ذلك. هل أنت متأكد؟`
+    `سيتم مسح جميع درجات مادة (${subjectName}) للصف (${selectedClass}) في ${monthLabel} - ${termLabel}.\nلا يمكن التراجع عن ذلك. هل أنت متأكد؟`
   );
 
   const handleCopySheet = (move) => {
     const target = otherSubjects.find((x) => (x.name || x.name_ar) === otherSubject);
-    if (!target) { window.alert('اختر المادة المراد النقل/النسخ إليها أولاً.'); return; }
+    if (!target) {
+      setToastMessage?.('اختر المادة المراد النقل/النسخ إليها أولاً.');
+      return;
+    }
     const targetId = Number(target.numericId || String(target.id).replace(/\D/g, ''));
     runSheetOp(
       '/api/grades/copy-sheet',
       { from_subject_id: subjectId, to_subject_id: targetId, move },
-      `سيتم ${move ? 'نقل' : 'نسخ'} درجات (${subjectName}) إلى (${otherSubject}) لنفس الصف والشهر والترم.
-أي درجات موجودة في (${otherSubject}) لهؤلاء الطلاب ستُستبدل. هل أنت متأكد؟`
+      `سيتم ${move ? 'نقل' : 'نسخ'} درجات (${subjectName}) إلى (${otherSubject}) لنفس الصف والشهر والترم.\nأي درجات موجودة في (${otherSubject}) لهؤلاء الطلاب ستُستبدل. هل أنت متأكد؟`
     );
   };
 
   const handleClearGradeLevel = async () => {
     const targetGrade = gradeToClear || targetClassObj?.grade_ar || '';
-    if (!targetGrade) { window.alert('اختر الصف الدراسي أولاً.'); return; }
-    const ok = window.confirm(
-      `تحذير إداري: سيتم مسح جميع الدرجات (لكل المواد والأشهر والترمين في العام الدراسي الحالي) لجميع شعب وطلاب (${targetGrade}).\nلا يمكن التراجع عن هذا الإجراء! هل أنت متأكد؟`
-    );
-    if (!ok) return;
-    setBusy(true);
-    try {
-      const res = await api.post('/api/grades/clear-grade-level', {
-        grade_ar: targetGrade,
-        include_control: true,
-      });
-      window.alert(res?.message || 'تم مسح درجات الصف بنجاح.');
-      if (targetClassId) await fetchClassGrades?.(targetClassId);
-    } catch (e) {
-      window.alert(e?.message || e?.response?.data?.message || 'فشلت عملية مسح درجات الصف.');
-    } finally {
-      setBusy(false);
+    if (!targetGrade) {
+      setToastMessage?.('اختر الصف الدراسي أولاً.');
+      return;
     }
+    triggerConfirm({
+      title: 'تحذير إداري: مسح درجات الصف',
+      message: `تحذير إداري: سيتم مسح جميع الدرجات (لكل المواد والأشهر والترمين في العام الدراسي الحالي) لجميع شعب وطلاب (${targetGrade}).\nلا يمكن التراجع عن هذا الإجراء! هل أنت متأكد؟`,
+      type: 'danger',
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          const res = await api.post('/api/grades/clear-grade-level', {
+            grade_ar: targetGrade,
+            include_control: true,
+          });
+          setToastMessage?.(res?.message || 'تم مسح درجات الصف بنجاح.');
+          if (targetClassId) await fetchClassGrades?.(targetClassId);
+        } catch (e) {
+          setToastMessage?.(e?.message || e?.response?.data?.message || 'فشلت عملية مسح درجات الصف.');
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
+  };
+
+  const handleCopyPrevMonth = () => {
+    if (!targetClassId || !subjectId) {
+      setToastMessage?.('تعذر تحديد الصف أو المادة.');
+      return;
+    }
+    const prevMonthKey = selectedMonth === 'm3' ? 'm2' : 'm1';
+    const prevMonthLabel = prevMonthKey === 'm2' ? 'الشهر الثاني' : 'الشهر الأول';
+
+    triggerConfirm({
+      title: 'نسخ درجات الشهر السابق',
+      message: `هل تريد نسخ درجات (${prevMonthLabel}) لمادة (${subjectName}) إلى (${monthLabel}) لنفس الصف؟\nالدرجات المرصودة مسبقاً في (${monthLabel}) لن يتم الكتابة فوقها.`,
+      type: 'info',
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          const res = await api.post('/api/grades/copy-month', {
+            class_id: Number(targetClassId),
+            term: selectedGradeTerm,
+            from_month: prevMonthKey,
+            to_month: selectedMonth,
+            subject_id: subjectId,
+            overwrite: false,
+          });
+          setToastMessage?.(res?.message || 'تم نسخ درجات الشهر السابق بنجاح.');
+          await fetchClassGrades?.(targetClassId);
+        } catch (e) {
+          setToastMessage?.(e?.message || e?.response?.data?.message || 'فشلت عملية نسخ درجات الشهر السابق.');
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
   };
 
   const [printScope, setPrintScope] = useState('subject');
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [sheetMenuOpen, setSheetMenuOpen] = useState(false);
+  const [sheetMenuPos, setSheetMenuPos] = useState({ top: 0, left: 8 });
+  const [showManageBar, setShowManageBar] = useState(false);
+  const sheetMenuRef = useRef(null);
+  const sheetDropdownRef = useRef(null);
+
+  const toggleSheetMenu = () => {
+    if (!sheetMenuOpen && sheetMenuRef.current) {
+      const r = sheetMenuRef.current.getBoundingClientRect();
+      const menuW = 250;
+      const clampedLeft = Math.max(8, Math.min(r.left, window.innerWidth - menuW - 8));
+      const clampedTop = Math.min(r.bottom + 6, window.innerHeight - 260);
+      setSheetMenuPos({ top: Math.max(8, clampedTop), left: clampedLeft });
+    }
+    setSheetMenuOpen((o) => !o);
+  };
+
+  useEffect(() => {
+    if (!sheetMenuOpen) return;
+    const onOutside = (e) => {
+      if (
+        sheetMenuRef.current && !sheetMenuRef.current.contains(e.target) &&
+        (!sheetDropdownRef.current || !sheetDropdownRef.current.contains(e.target))
+      ) {
+        setSheetMenuOpen(false);
+      }
+    };
+    const onScrollOrResize = () => setSheetMenuOpen(false);
+    document.addEventListener('mousedown', onOutside);
+    window.addEventListener('resize', onScrollOrResize);
+    return () => {
+      document.removeEventListener('mousedown', onOutside);
+      window.removeEventListener('resize', onScrollOrResize);
+    };
+  }, [sheetMenuOpen]);
   const [sheetOptions, setSheetOptions] = useState(() => {
     try { return normalizeOptions(JSON.parse(localStorage.getItem('teacherSheetOptions') || 'null')); } catch { return normalizeOptions(null); }
   });
@@ -175,7 +263,7 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
     if (sheetOptions.studentOrder === 'code') {
       arr.sort((a, b) => String(a.qrCode || a.student_code || '').localeCompare(String(b.qrCode || b.student_code || ''), undefined, { numeric: true }));
     } else {
-      arr.sort((a, b) => (a.name || a.name_ar || '').localeCompare(b.name || b.name_ar || '', 'ar'));
+      arr.sort((a, b) => compareArabicNames(a.name || a.name_ar || '', b.name || b.name_ar || ''));
     }
     return arr.map((st) => ({ name: st.name || st.name_ar, code: st.qrCode || st.student_code || '' }));
   };
@@ -216,9 +304,21 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
     if (!sheets.length) { window.alert('لا توجد استمارات مطابقة لاختيارك. تأكد من تحديد شعبة ومادة واحدة على الأقل.'); return; }
     const per = normalizeOptions(sheetOptions).rowsPerPage;
     const pages = sheets.reduce((n, sh) => n + Math.max(1, Math.ceil(sh.students.length / per)), 0);
-    if (sheets.length > 1 && !window.confirm(`سيتم تجهيز ${sheets.length} استمارة (حوالي ${pages} صفحة). هل تريد المتابعة؟`)) return;
-    const y = new Date().getFullYear();
-    printTeacherSheets({ sheets, monthLabel, calendarMonthName, termLabel, yearLabel: `${y} / ${y + 1} م`, options: sheetOptions });
+    const proceedPrint = () => {
+      const y = new Date().getFullYear();
+      printTeacherSheets({ sheets, monthLabel, calendarMonthName, termLabel, yearLabel: `${y} / ${y + 1} م`, options: sheetOptions });
+    };
+
+    if (sheets.length > 1) {
+      triggerConfirm({
+        title: 'تأكيد طباعة الكشوفات',
+        message: `سيتم تجهيز ${sheets.length} استمارة (حوالي ${pages} صفحة). هل تريد المتابعة؟`,
+        type: 'info',
+        onConfirm: proceedPrint,
+      });
+      return;
+    }
+    proceedPrint();
   };
 
   const handleChange = (studentId, field, val) => {
@@ -234,39 +334,45 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
     );
   };
 
+  const handleFillDown = (startIndex, field, val) => {
+    for (let i = startIndex + 1; i < classStudents.length; i++) {
+      handleChange(classStudents[i].id, field, val);
+    }
+    setToastMessage?.(`⬇️ تم سحب الدرجة (${val}) لجميع الطلاب بالأسفل (${classStudents.length - 1 - startIndex} طالب).`);
+  };
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-      {/* بطاقة بيانات المحصلة الشهرية واسم المعلم */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+      {/* شريط مدمج لبيانات المحصلة الشهرية + زر الطباعة الأساسي + قائمة الثلاث نقاط (⋮) */}
       <div
-        className="glass-panel"
+        className="glass-panel no-print"
         style={{
-          padding: '14px 18px',
-          borderRadius: '14px',
+          padding: '8px 12px',
+          borderRadius: '10px',
           display: 'flex',
           flexWrap: 'wrap',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: '12px',
-          background: 'linear-gradient(135deg, rgba(37,99,235,0.08), rgba(16,185,129,0.08))',
-          border: '1px solid rgba(37,99,235,0.18)',
+          gap: '8px',
+          background: '#f8fafc',
+          border: '1px solid #cbd5e1',
+          fontSize: '12.5px',
         }}
       >
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', alignItems: 'center' }}>
-          <div>
-            <span style={{ fontSize: '12px', opacity: 0.75 }}>{lang === 'ar' ? 'اسم الكشف:' : 'Sheet Title:'} </span>
-            <strong style={{ color: '#1e3a8a' }}>{sheetTitle}</strong>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <span style={{ fontSize: '12px', opacity: 0.75 }}>{lang === 'ar' ? 'الشهر:' : 'Month:'}</span>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+          <strong style={{ color: '#0f172a', fontSize: '13px' }}>{sheetTitle}</strong>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+            <span style={{ fontSize: '11.5px', color: '#64748b' }}>{lang === 'ar' ? 'الشهر:' : 'Month:'}</span>
             <select
               value={calendarMonthName}
               onChange={(e) => setCalendarMonthName(e.target.value)}
               style={{
-                padding: '4px 8px',
-                borderRadius: '8px',
-                border: '1px solid rgba(148,163,184,0.4)',
-                fontSize: '13px',
+                padding: '3px 6px',
+                borderRadius: '6px',
+                border: '1px solid #cbd5e1',
+                fontSize: '12px',
                 fontWeight: 700,
+                background: '#ffffff',
               }}
             >
               {['يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر', 'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو'].map((m) => (
@@ -274,81 +380,140 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
               ))}
             </select>
           </div>
-          <div>
-            <span style={{ fontSize: '12px', opacity: 0.75 }}>{lang === 'ar' ? 'الفترة:' : 'Period:'} </span>
-            <strong>{termLabel}</strong>
-          </div>
-          <div>
-            <span style={{ fontSize: '12px', opacity: 0.75 }}>{lang === 'ar' ? 'الصف / الشعبة:' : 'Class:'} </span>
-            <strong>{selectedClass}</strong>
-          </div>
-          <div>
-            <span style={{ fontSize: '12px', opacity: 0.75 }}>{lang === 'ar' ? 'المادة:' : 'Subject:'} </span>
-            <strong>{subjectName}</strong>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <UserCheck size={15} style={{ color: '#059669' }} />
-            <span style={{ fontSize: '12px', opacity: 0.75 }}>{lang === 'ar' ? 'معلم المادة:' : 'Teacher:'}</span>
+          <span style={{ color: '#475569' }}><strong>{termLabel}</strong> · {selectedClass} · <strong>{subjectName}</strong></span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+            <UserCheck size={14} style={{ color: '#059669' }} />
             <input
               type="text"
               value={teacherOverride || assignedTeacher}
               placeholder={displayTeacher}
               onChange={(e) => setTeacherOverride(e.target.value)}
               style={{
-                padding: '4px 10px',
-                borderRadius: '8px',
-                border: '1px solid rgba(148,163,184,0.4)',
-                fontSize: '13px',
+                padding: '3px 8px',
+                borderRadius: '6px',
+                border: '1px solid #cbd5e1',
+                fontSize: '12px',
                 fontWeight: 700,
-                minWidth: '150px',
+                width: '135px',
+                background: '#ffffff',
               }}
             />
           </div>
         </div>
 
-        {onPrintSheet && (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-            <select value={printScope} onChange={(e) => setPrintScope(e.target.value)}
-              style={{ padding: '6px 8px', borderRadius: '8px', border: '1px solid rgba(148,163,184,0.4)', fontSize: '13px', fontWeight: 700 }}>
-              <option value="subject">هذه المادة فقط</option>
-              <option value="class">كل مواد هذا الصف</option>
-              <option value="grade">كل شعب هذا الصف الدراسي</option>
-              <option value="all">كل الشعب وكل المواد</option>
-              <option value="custom">مخصص (أختار الشعب والمواد)</option>
-            </select>
-            <button type="button" className="lang-btn" onClick={() => setOptionsOpen(true)}
-              style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 12px', fontWeight: 700 }}>
-              <span>⚙️ تخصيص الاستمارة</span>
-            </button>
-            <button
-              type="button"
-              className="btn-primary-glass"
-              onClick={handlePrintSheets}
-              style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 14px' }}
-            >
-              <Printer size={15} />
-              <span>طباعة استمارة رصد للمعلم (طولي)</span>
-            </button>
-            <button
-              type="button"
-              className="lang-btn"
-              onClick={() => onPrintSheet({ template: 'template_1_blank_year', subjectName, teacherName: displayTeacher, monthLabel, calendarMonthName, termLabel })}
-              style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 12px', fontWeight: 700 }}
-            >
-              <Printer size={15} />
-              <span>{lang === 'ar' ? 'طباعة كشف فارغ طوال العام' : 'Print Blank Sheet'}</span>
-            </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          {onPrintSheet && (
             <button
               type="button"
               className="btn-primary-glass"
               onClick={() => onPrintSheet({ template: 'template_2_monthly_sheet', subjectName, teacherName: displayTeacher, monthLabel, calendarMonthName, termLabel })}
-              style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 14px' }}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', height: '30px', padding: '0 10px', fontSize: '12px', fontWeight: 700 }}
             >
-              <Printer size={15} />
-              <span>{lang === 'ar' ? 'طباعة كشف الشهر بالدرجات' : 'Print Filled Monthly Sheet'}</span>
+              <Printer size={14} />
+              <span>{lang === 'ar' ? 'طباعة كشف الشهر' : 'Print Monthly Sheet'}</span>
             </button>
+          )}
+
+          {/* قائمة الثلاث نقاط (⋮) للأوامر الثانوية للكشف — عبر createPortal فوق الجدول بالكامل */}
+          <div ref={sheetMenuRef} style={{ position: 'relative' }}>
+            <button
+              type="button"
+              onClick={toggleSheetMenu}
+              title="أوامر وخيارات الكشف"
+              aria-label="أوامر وخيارات الكشف"
+              style={{
+                height: '30px',
+                width: '30px',
+                borderRadius: '6px',
+                border: '1px solid #cbd5e1',
+                background: sheetMenuOpen ? '#e2e8f0' : '#ffffff',
+                color: '#334155',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <MoreVertical size={15} />
+            </button>
+
+            {sheetMenuOpen && createPortal(
+              <div
+                ref={sheetDropdownRef}
+                dir="rtl"
+                style={{
+                  position: 'fixed',
+                  top: `${sheetMenuPos.top}px`,
+                  left: `${sheetMenuPos.left}px`,
+                  width: '250px',
+                  maxWidth: 'calc(100vw - 16px)',
+                  background: '#ffffff',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '8px',
+                  boxShadow: '0 12px 30px rgba(15, 23, 42, 0.22)',
+                  padding: '6px',
+                  zIndex: 99999,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '4px',
+                }}
+              >
+                {onPrintSheet && (
+                  <>
+                    <div style={{ padding: '4px 6px' }}>
+                      <label style={{ display: 'block', fontSize: '11px', color: '#64748b', marginBottom: '3px', fontWeight: 700 }}>نطاق كشف الرصد للمعلم:</label>
+                      <select
+                        value={printScope}
+                        onChange={(e) => setPrintScope(e.target.value)}
+                        style={{ width: '100%', padding: '5px 6px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '12px', fontWeight: 700 }}
+                      >
+                        <option value="subject">هذه المادة فقط</option>
+                        <option value="class">كل مواد هذا الصف</option>
+                        <option value="grade">كل شعب هذا الصف الدراسي</option>
+                        <option value="all">كل الشعب وكل المواد</option>
+                        <option value="custom">مخصص (أختار الشعب والمواد)</option>
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => { setOptionsOpen(true); setSheetMenuOpen(false); }}
+                      style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%', padding: '7px 8px', border: 'none', borderRadius: '6px', background: 'transparent', color: '#1e293b', fontSize: '12px', fontWeight: 700, cursor: 'pointer', textAlign: 'right' }}
+                    >
+                      <span>⚙️</span><span>تخصيص الاستمارة</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { handlePrintSheets(); setSheetMenuOpen(false); }}
+                      style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%', padding: '7px 8px', border: 'none', borderRadius: '6px', background: 'transparent', color: '#1e3a8a', fontSize: '12px', fontWeight: 700, cursor: 'pointer', textAlign: 'right' }}
+                    >
+                      <Printer size={14} /><span>طباعة كشف رصد للمعلم (طولي)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onPrintSheet({ template: 'template_1_blank_year', subjectName, teacherName: displayTeacher, monthLabel, calendarMonthName, termLabel });
+                        setSheetMenuOpen(false);
+                      }}
+                      style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%', padding: '7px 8px', border: 'none', borderRadius: '6px', background: 'transparent', color: '#334155', fontSize: '12px', fontWeight: 700, cursor: 'pointer', textAlign: 'right' }}
+                    >
+                      <Printer size={14} /><span>{lang === 'ar' ? 'طباعة كشف فارغ طوال العام' : 'Print Blank Sheet'}</span>
+                    </button>
+                  </>
+                )}
+                {canManageSheet && (
+                  <button
+                    type="button"
+                    onClick={() => { setShowManageBar((v) => !v); setSheetMenuOpen(false); }}
+                    style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%', padding: '7px 8px', border: 'none', borderTop: '1px solid #e2e8f0', borderRadius: '6px', background: showManageBar ? '#fef2f2' : 'transparent', color: '#b91c1c', fontSize: '12px', fontWeight: 700, cursor: 'pointer', textAlign: 'right' }}
+                  >
+                    <span>🛠️</span><span>{showManageBar ? 'إخفاء أدوات تصحيح ومسح الكشف' : 'أدوات تصحيح ومسح/نسخ الكشف'}</span>
+                  </button>
+                )}
+              </div>,
+              document.body
+            )}
           </div>
-        )}
+        </div>
       </div>
 
       <TeacherSheetOptionsModal
@@ -364,26 +529,37 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
         onPrint={handlePrintSheets}
       />
 
-      {canManageSheet && (
-        <div className="glass-panel" style={{ padding: '10px 16px', borderRadius: '12px', display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
-          <strong style={{ fontSize: '13px' }}>تصحيح الكشف:</strong>
+      {canManageSheet && showManageBar && (
+        <div className="glass-panel no-print" style={{ padding: '8px 12px', borderRadius: '10px', display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', fontSize: '12.5px' }}>
+          <strong style={{ fontSize: '12.5px' }}>تصحيح الكشف:</strong>
           <button type="button" className="lang-btn" disabled={busy} onClick={handleClearSheet}
-            style={{ padding: '6px 12px', fontWeight: 700, color: '#b91c1c' }}>🗑️ مسح كل درجات هذا الكشف</button>
+            style={{ padding: '5px 10px', fontWeight: 700, color: '#b91c1c' }}>🗑️ مسح كل درجات هذا الكشف</button>
           <span style={{ opacity: 0.4 }}>|</span>
           <select value={otherSubject} onChange={(e) => setOtherSubject(e.target.value)}
-            style={{ padding: '5px 8px', borderRadius: '8px', border: '1px solid rgba(148,163,184,0.4)', fontSize: '13px' }}>
+            style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid rgba(148,163,184,0.4)', fontSize: '12.5px' }}>
             <option value="">— اختر المادة الأخرى —</option>
             {otherSubjects.map((x) => { const n = x.name || x.name_ar; return <option key={n} value={n}>{n}</option>; })}
           </select>
-          <button type="button" className="lang-btn" disabled={busy} onClick={() => handleCopySheet(true)} style={{ padding: '6px 12px', fontWeight: 700 }}>✂️ نقل الدرجات إليها</button>
-          <button type="button" className="lang-btn" disabled={busy} onClick={() => handleCopySheet(false)} style={{ padding: '6px 12px', fontWeight: 700 }}>📋 نسخ الدرجات إليها</button>
+          <button type="button" className="lang-btn" disabled={busy} onClick={() => handleCopySheet(true)} style={{ padding: '5px 10px', fontWeight: 700 }}>✂️ نقل الدرجات إليها</button>
+          <button type="button" className="lang-btn" disabled={busy} onClick={() => handleCopySheet(false)} style={{ padding: '5px 10px', fontWeight: 700 }}>📋 نسخ الدرجات إليها</button>
+          {selectedMonth !== 'm1' && (
+            <button
+              type="button"
+              className="lang-btn"
+              disabled={busy}
+              onClick={handleCopyPrevMonth}
+              style={{ padding: '5px 10px', fontWeight: 700, color: '#0369a1', borderColor: 'rgba(3,105,161,0.4)', background: '#f0f9ff' }}
+            >
+              📥 نسخ درجات الشهر السابق لهذا الكشف
+            </button>
+          )}
           {isAdmin && (
             <>
               <span style={{ opacity: 0.4 }}>|</span>
               <select
                 value={gradeToClear || targetClassObj?.grade_ar || ''}
                 onChange={(e) => setGradeToClear(e.target.value)}
-                style={{ padding: '5px 8px', borderRadius: '8px', border: '1px solid rgba(185,28,28,0.35)', fontSize: '13px' }}
+                style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid rgba(185,28,28,0.35)', fontSize: '12.5px' }}
               >
                 {gradeLevelNames.map((g) => (
                   <option key={g} value={g}>{g}</option>
@@ -394,7 +570,7 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
                 className="lang-btn"
                 disabled={busy}
                 onClick={handleClearGradeLevel}
-                style={{ padding: '6px 12px', fontWeight: 700, color: '#991b1b', borderColor: 'rgba(185,28,28,0.4)' }}
+                style={{ padding: '5px 10px', fontWeight: 700, color: '#991b1b', borderColor: 'rgba(185,28,28,0.4)' }}
               >
                 🧹 مسح كل درجات الصف
               </button>
@@ -403,22 +579,22 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
         </div>
       )}
 
-      {/* جدول المحصلة الشهرية */}
-      <div className="control-grade-table-container">
-        <table className="control-grade-table">
+      {/* جدول المحصلة الشهرية — جميع الأعمدة ظاهرة بالكامل بدون شريط تمرير أفقي */}
+      <div className="control-grade-table-container" style={{ overflowX: 'visible' }}>
+        <table className="control-grade-table" style={{ width: '100%', tableLayout: 'auto' }}>
           <thead>
             <tr>
-              <th style={{ width: '48px' }}>#</th>
-              <th className="sticky-col-name" style={{ textAlign: 'right', minWidth: '200px' }}>
+              <th style={{ width: '36px', padding: '6px 4px' }}>#</th>
+              <th className="sticky-col-name" style={{ textAlign: 'right', minWidth: '165px', padding: '6px 8px' }}>
                 {lang === 'ar' ? 'اسم الطالب' : 'Student Name'}
               </th>
-              <th>{t.hwLabel || 'الواجبات (15)'}</th>
-              <th>{t.attLabel || 'المواظبة (15)'}</th>
-              <th>{t.behLabel || 'السلوك (10)'}</th>
-              <th>{t.oralLabel || 'الشفهي (10)'}</th>
-              <th>{t.wrtLabel || 'التحريري (50)'}</th>
-              <th>{lang === 'ar' ? 'المجموع (100)' : 'Total (100)'}</th>
-              <th>{lang === 'ar' ? 'المحصلة (20)' : 'Coursework (20)'}</th>
+              <th style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>{toWesternDigits(t.hwLabel || 'الواجبات (15)')}</th>
+              <th style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>{toWesternDigits(t.attLabel || 'المواظبة (15)')}</th>
+              <th style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>{toWesternDigits(t.behLabel || 'السلوك (10)')}</th>
+              <th style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>{toWesternDigits(t.oralLabel || 'الشفهي (10)')}</th>
+              <th style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>{toWesternDigits(t.wrtLabel || 'التحريري (50)')}</th>
+              <th style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>{lang === 'ar' ? 'المجموع (100)' : 'Total (100)'}</th>
+              <th style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>{lang === 'ar' ? 'المحصلة (20)' : 'Coursework (20)'}</th>
             </tr>
           </thead>
           <tbody>
@@ -433,7 +609,7 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
                 const sData = getStudentDetailedGrades(st.id, subjectName, selectedGradeTerm);
                 const mData = sData?.[selectedMonth] || {};
                 const total100 = calculateMonthTotal(mData);
-                const outOf20 = parseFloat((total100 / 5).toFixed(2));
+                const outOf20 = calculateMonthCoursework(mData);
                 const editable = canAction('detailedGrades', 'update');
 
                 return (
@@ -443,19 +619,19 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
                       {lang === 'ar' ? (st.name || st.name_ar) : (st.nameEn || st.name)}
                     </td>
                     <td>
-                      <GradeInput min="0" max="15" value={mData.homework ?? 0} disabled={!editable} onChange={(val) => handleChange(st.id, 'homework', val)} />
+                      <GradeInput min="0" max="15" value={mData.homework ?? 0} disabled={!editable} onChange={(val) => handleChange(st.id, 'homework', val)} onFillDown={(val) => handleFillDown(idx, 'homework', val)} />
                     </td>
                     <td>
-                      <GradeInput min="0" max="15" value={mData.attendance ?? 0} disabled={!editable} onChange={(val) => handleChange(st.id, 'attendance', val)} />
+                      <GradeInput min="0" max="15" value={mData.attendance ?? 0} disabled={!editable} onChange={(val) => handleChange(st.id, 'attendance', val)} onFillDown={(val) => handleFillDown(idx, 'attendance', val)} />
                     </td>
                     <td>
-                      <GradeInput min="0" max="10" value={mData.behavior ?? 0} disabled={!editable} onChange={(val) => handleChange(st.id, 'behavior', val)} />
+                      <GradeInput min="0" max="10" value={mData.behavior ?? 0} disabled={!editable} onChange={(val) => handleChange(st.id, 'behavior', val)} onFillDown={(val) => handleFillDown(idx, 'behavior', val)} />
                     </td>
                     <td>
-                      <GradeInput min="0" max="10" value={mData.oral ?? 0} disabled={!editable} onChange={(val) => handleChange(st.id, 'oral', val)} />
+                      <GradeInput min="0" max="10" value={mData.oral ?? 0} disabled={!editable} onChange={(val) => handleChange(st.id, 'oral', val)} onFillDown={(val) => handleFillDown(idx, 'oral', val)} />
                     </td>
                     <td>
-                      <GradeInput min="0" max="50" value={mData.written ?? 0} disabled={!editable} onChange={(val) => handleChange(st.id, 'written', val)} />
+                      <GradeInput min="0" max="50" value={mData.written ?? 0} disabled={!editable} onChange={(val) => handleChange(st.id, 'written', val)} onFillDown={(val) => handleFillDown(idx, 'written', val)} />
                     </td>
                     <td style={{ textAlign: 'center', fontWeight: 800, color: total100 >= 50 ? '#047857' : '#dc2626' }}>
                       {total100}

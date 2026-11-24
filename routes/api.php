@@ -25,6 +25,8 @@ use App\Http\Controllers\Api\VicePrincipalController;
 use App\Http\Controllers\Api\ExportImportController;
 use App\Http\Controllers\Api\BackupController;
 use App\Http\Controllers\Api\GradeExcelController;
+use App\Http\Controllers\Api\GradeLockController;
+use App\Http\Controllers\Api\FinancialLockController;
 
 
 /*
@@ -36,9 +38,10 @@ use App\Http\Controllers\Api\GradeExcelController;
 // ===== Public Routes - مسارات عامة (بدون مصادقة) =====
 Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
 Route::post('/forgot-password-reset', [AuthController::class, 'forgotPasswordReset'])->middleware('throttle:10,1');
+Route::get('/school-settings/public', [\App\Http\Controllers\Api\SchoolSettingController::class, 'publicShow']);
 
 // ===== Protected Routes - مسارات محمية (تحتاج Token) =====
-Route::middleware('auth:sanctum')->group(function () {
+Route::middleware(['auth:sanctum', 'year.access', 'year.writable', 'year.policy'])->group(function () {
 
     require __DIR__ . '/school-reports.php';
 
@@ -116,6 +119,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/grades/transfer-coursework', [GradeController::class, 'transferCoursework']);
     Route::post('/grades/clear-sheet', [GradeController::class, 'clearSheet']);
     Route::post('/grades/copy-sheet', [GradeController::class, 'copySheet']);
+    Route::post('/grades/copy-month', [GradeController::class, 'copyMonthGrades']);
     Route::post('/grades/clear-grade-level', [GradeController::class, 'clearGradeLevel']);
     Route::post('/grades/send-results', [GradeController::class, 'sendResultsToParents']);
     Route::get('/grades/class/{classId}/subject/{subjectId}', [GradeController::class, 'getByClassAndSubject']);
@@ -207,11 +211,45 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/academic-years', [\App\Http\Controllers\Api\AcademicYearController::class, 'store']);
     Route::put('/academic-years/{id}', [\App\Http\Controllers\Api\AcademicYearController::class, 'update']);
     Route::post('/academic-years/{id}/set-current', [\App\Http\Controllers\Api\AcademicYearController::class, 'setCurrent']);
+    Route::post('/academic-years/{id}/close', [\App\Http\Controllers\Api\AcademicYearController::class, 'close']);
+    Route::post('/academic-years/{id}/reopen', [\App\Http\Controllers\Api\AcademicYearController::class, 'reopen']);
+    Route::get('/academic-years/{id}/audit-logs', [\App\Http\Controllers\Api\AcademicYearController::class, 'auditLogs']);
+    Route::put('/academic-years/{id}/policies', [\App\Http\Controllers\Api\AcademicYearController::class, 'updatePolicies']);
+    Route::post('/academic-years/{targetId}/copy-setup/preview', [\App\Http\Controllers\Api\AcademicYearController::class, 'copySetupPreview']);
+    Route::post('/academic-years/{targetId}/copy-setup/execute', [\App\Http\Controllers\Api\AcademicYearController::class, 'copySetupExecute']);
+    Route::put('/academic-years/{yearId}/classes', [\App\Http\Controllers\Api\AcademicStructureController::class, 'syncYearClasses']);
     Route::post('/academic-years/{id}/toggle-archive', [\App\Http\Controllers\Api\AcademicYearController::class, 'toggleArchive']);
+
+    // Central School Settings, Calendar & Holidays (DEC-01 & DEC-04)
+    Route::get('/school-settings', [\App\Http\Controllers\Api\SchoolSettingController::class, 'show']);
+    Route::put('/school-settings', [\App\Http\Controllers\Api\SchoolSettingController::class, 'update']);
+    Route::get('/school-holidays/check-date', [\App\Http\Controllers\Api\SchoolHolidayController::class, 'checkDate']);
+    Route::get('/school-holidays', [\App\Http\Controllers\Api\SchoolHolidayController::class, 'index']);
+    Route::post('/school-holidays', [\App\Http\Controllers\Api\SchoolHolidayController::class, 'store']);
+    Route::put('/school-holidays/{id}', [\App\Http\Controllers\Api\SchoolHolidayController::class, 'update']);
+    Route::delete('/school-holidays/{id}', [\App\Http\Controllers\Api\SchoolHolidayController::class, 'destroy']);
+
+    // Dynamic Academic Structure (DEC-06)
+    Route::get('/academic-structure', [\App\Http\Controllers\Api\AcademicStructureController::class, 'structure']);
+    Route::get('/academic-stages', [\App\Http\Controllers\Api\AcademicStructureController::class, 'listStages']);
+    Route::post('/academic-stages', [\App\Http\Controllers\Api\AcademicStructureController::class, 'storeStage']);
+    Route::put('/academic-stages/{id}', [\App\Http\Controllers\Api\AcademicStructureController::class, 'updateStage']);
+    Route::delete('/academic-stages/{id}', [\App\Http\Controllers\Api\AcademicStructureController::class, 'destroyStage']);
+    Route::get('/grade-levels', [\App\Http\Controllers\Api\AcademicStructureController::class, 'listGradeLevels']);
+    Route::post('/grade-levels', [\App\Http\Controllers\Api\AcademicStructureController::class, 'storeGradeLevel']);
+    Route::put('/grade-levels/{id}', [\App\Http\Controllers\Api\AcademicStructureController::class, 'updateGradeLevel']);
     Route::get('/academic-years/promotion/preview', [\App\Http\Controllers\Api\AcademicYearPromotionController::class, 'preview']);
     Route::post('/academic-years/promotion/execute', [\App\Http\Controllers\Api\AcademicYearPromotionController::class, 'execute']);
     Route::post('/academic-years/promotion/rollback', [\App\Http\Controllers\Api\AcademicYearPromotionController::class, 'rollback']);
     Route::post('/academic-years/promotion/second-round', [\App\Http\Controllers\Api\AcademicYearPromotionController::class, 'saveSecondRound']);
+
+    // Independent Operation Locks (Grade Locks & Financial Date Locks — DEC-03)
+    Route::get('/grade-locks', [GradeLockController::class, 'index']);
+    Route::post('/grade-locks', [GradeLockController::class, 'store']);
+    Route::delete('/grade-locks/{id}', [GradeLockController::class, 'destroy']);
+    Route::get('/financial-locks', [FinancialLockController::class, 'index']);
+    Route::post('/financial-locks', [FinancialLockController::class, 'store']);
+    Route::delete('/financial-locks/{id}', [FinancialLockController::class, 'destroy']);
 
     // System Backups - إدارة النسخ الاحتياطي (Admin Only)
     Route::get('/backups', [BackupController::class, 'index']);

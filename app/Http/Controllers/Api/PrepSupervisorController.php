@@ -225,13 +225,15 @@ class PrepSupervisorController extends Controller implements HasMiddleware
 
             $user->save();
 
-            // Sync classes
-            SupervisorClass::where('supervisor_id', $user->id)->delete();
+            // Sync classes (active academic year ONLY)
+            $yearId = \App\Services\AcademicYearService::resolveId($request);
+            SupervisorClass::forAcademicYear($yearId)->where('supervisor_id', $user->id)->delete();
             if ($request->has('classes') && is_array($request->classes)) {
                 foreach ($request->classes as $className) {
                     $class = $this->findClassByName($className);
                     if ($class) {
                         SupervisorClass::create([
+                            'academic_year_id' => $yearId,
                             'supervisor_id' => $user->id,
                             'class_id'      => $class->id
                         ]);

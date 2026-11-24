@@ -761,7 +761,7 @@ export default function FinanceTab() {
                         وذلك مقابل:
                       </div>
                       <div style={{ flex: 1, padding: '12px', color: '#1e293b', fontWeight: '600' }}>
-                        قسط من الرسوم الدراسية المقررة للعام الدراسي 2026/2027
+                        قسط من الرسوم الدراسية المقررة للعام الدراسي ${localStorage.getItem('selected_academic_year_label') || ''}
                       </div>
                     </div>
 

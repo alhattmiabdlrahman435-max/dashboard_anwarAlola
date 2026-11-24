@@ -16,10 +16,12 @@ export function AcademicYearProvider({ children }) {
     return saved ? Number(saved) : null;
   });
   const [isLoadingYears, setIsLoadingYears] = useState(false);
+  const [hasLoadedYears, setHasLoadedYears] = useState(false);
 
   const fetchAcademicYears = useCallback(async () => {
     if (!isAuthenticated) {
       setAcademicYears([]);
+      setHasLoadedYears(false);
       return;
     }
 
@@ -28,6 +30,7 @@ export function AcademicYearProvider({ children }) {
       const data = await api.get('/api/academic-years');
       const years = Array.isArray(data?.academic_years) ? data.academic_years : [];
       setAcademicYears(years);
+      setHasLoadedYears(true);
 
       const current = years.find((y) => y.is_current) || years[0] || null;
       const savedId = localStorage.getItem(STORAGE_KEY);
@@ -62,6 +65,19 @@ export function AcademicYearProvider({ children }) {
     [academicYears, selectedYearId, currentYear]
   );
 
+  useEffect(() => {
+    if (selectedYear?.name) {
+      const label = selectedYear.hijri_year
+        ? `${selectedYear.hijri_year} (${selectedYear.name}م)`
+        : `${selectedYear.name}م`;
+      try {
+        localStorage.setItem('selected_academic_year_label', label);
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, [selectedYear]);
+
   const isViewingArchive = useMemo(() => {
     if (!selectedYear || !currentYear) return false;
     return Number(selectedYear.id) !== Number(currentYear.id);
@@ -93,6 +109,26 @@ export function AcademicYearProvider({ children }) {
     return data;
   }, [fetchAcademicYears]);
 
+  const closeAcademicYear = useCallback(async (yearId, payload = {}) => {
+    const data = await api.post(`/api/academic-years/${yearId}/close`, payload);
+    if (payload?.replacement_year_id) {
+      localStorage.setItem(STORAGE_KEY, String(payload.replacement_year_id));
+      setSelectedYearId(Number(payload.replacement_year_id));
+    }
+    await fetchAcademicYears();
+    return data;
+  }, [fetchAcademicYears]);
+
+  const reopenAcademicYear = useCallback(async (yearId, reason) => {
+    const data = await api.post(`/api/academic-years/${yearId}/reopen`, { reason });
+    await fetchAcademicYears();
+    return data;
+  }, [fetchAcademicYears]);
+
+  const fetchAcademicYearAuditLogs = useCallback(async (yearId) => {
+    return api.get(`/api/academic-years/${yearId}/audit-logs`);
+  }, []);
+
   const value = useMemo(() => ({
     academicYears,
     currentYear,
@@ -100,10 +136,14 @@ export function AcademicYearProvider({ children }) {
     selectedYearId: selectedYear?.id ?? selectedYearId,
     isViewingArchive,
     isLoadingYears,
+    hasLoadedYears,
     fetchAcademicYears,
     switchAcademicYear,
     createAcademicYear,
     setCurrentAcademicYear,
+    closeAcademicYear,
+    reopenAcademicYear,
+    fetchAcademicYearAuditLogs,
   }), [
     academicYears,
     currentYear,
@@ -111,10 +151,14 @@ export function AcademicYearProvider({ children }) {
     selectedYearId,
     isViewingArchive,
     isLoadingYears,
+    hasLoadedYears,
     fetchAcademicYears,
     switchAcademicYear,
     createAcademicYear,
     setCurrentAcademicYear,
+    closeAcademicYear,
+    reopenAcademicYear,
+    fetchAcademicYearAuditLogs,
   ]);
 
   return (

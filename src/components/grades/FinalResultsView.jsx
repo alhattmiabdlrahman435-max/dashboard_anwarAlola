@@ -5,16 +5,17 @@ import { useApp } from '../../context/AppContext';
 import { useStudents } from '../../contexts/Students/useStudents';
 import { useSubjects } from '../../contexts/Subjects/useSubjects';
 import { useClasses } from '../../contexts/Classes/useClasses';
-import { getSubjectPeriodGrade } from '../../utils/gradesHelper';
+import {
+  getSubjectPeriodGrade,
+  getGradeDistribution,
+  getGradeEstimate,
+  assignDenseRanks,
+  compareArabicNames,
+  roundGrade,
+  roundOneDecimal,
+  formatOneDecimal,
+} from '../../utils/gradesHelper';
 import { controlBoardService } from '../../services/control/controlBoard.service';
-
-const getEstimate = (pct) => {
-  if (pct >= 90) return 'ممتاز';
-  if (pct >= 80) return 'جيد جداً';
-  if (pct >= 65) return 'جيد';
-  if (pct >= 50) return 'مقبول';
-  return 'ضعيف';
-};
 
 const getRankLabel = (rank) => {
   if (rank === 1) return '🥇 الأول';
@@ -110,7 +111,10 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
     [classSubjects]
   );
 
-  const maxPerSubject = scope === 'yearly' ? 100 : 50;
+  const dist = useMemo(() => getGradeDistribution(selectedClass), [selectedClass]);
+  const maxPerSubject = scope === 'yearly'
+    ? (dist.isMinisterial ? 200 : 100)
+    : dist.termMax;
   const maxTotal = Math.max(1, subjectNames.length) * maxPerSubject;
 
   const computedRows = useMemo(() => {
@@ -127,12 +131,13 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
         } else {
           val = getSubjectPeriodGrade(st.id, subName, 'term1', 'yearlyTotal', getStudentDetailedGrades);
         }
-        subjectScores[subName] = val;
-        total += Number(val || 0);
+        const roundedVal = roundGrade(val);
+        subjectScores[subName] = roundedVal;
+        total += roundedVal;
       });
 
-      total = parseFloat(total.toFixed(2));
-      const pct = maxTotal > 0 ? parseFloat(((total / maxTotal) * 100).toFixed(2)) : 0;
+      total = roundGrade(total);
+      const pct = maxTotal > 0 ? roundOneDecimal(Math.min(100, (total / maxTotal) * 100)) : 0;
 
       return {
         student: st,
@@ -140,19 +145,17 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
         subjectScores,
         total,
         percentage: pct,
-        estimate: getEstimate(pct),
+        percentageText: formatOneDecimal(pct),
+        estimate: getGradeEstimate(pct),
         passed: pct >= passingPct,
       };
     });
 
-    // Assign rank by descending total
-    const ranked = [...rows].sort((a, b) => b.total - a.total);
-    ranked.forEach((r, idx) => {
-      r.rank = idx + 1;
-    });
+    // Dense Ranking (1, 2, 2, 3) descending by total, tie-broken alphabetically
+    const ranked = assignDenseRanks(rows, (r) => r.total, (r) => r.name);
 
     if (sortByRank) return ranked;
-    return [...ranked].sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+    return [...ranked].sort((a, b) => compareArabicNames(a.name, b.name));
   }, [classStudents, subjectNames, scope, maxTotal, passingPct, sortByRank, getStudentDetailedGrades, lang]);
 
   const topThree = useMemo(() => {
@@ -223,9 +226,9 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
             onChange={(e) => setScope(e.target.value)}
             style={{ minWidth: '170px', fontWeight: 700 }}
           >
-            <option value="term1">{lang === 'ar' ? 'نتائج نصف العام (من 50)' : 'Term 1 (50)'}</option>
-            <option value="term2">{lang === 'ar' ? 'نتائج الترم الثاني (من 50)' : 'Term 2 (50)'}</option>
-            <option value="yearly">{lang === 'ar' ? 'النتيجة النهائية للعام (من 100)' : 'Yearly Final (100)'}</option>
+            <option value="term1">{lang === 'ar' ? `نتائج نصف العام (من ${dist.termMax})` : `Term 1 (${dist.termMax})`}</option>
+            <option value="term2">{lang === 'ar' ? `نتائج الترم الثاني (من ${dist.termMax})` : `Term 2 (${dist.termMax})`}</option>
+            <option value="yearly">{lang === 'ar' ? `النتيجة النهائية للعام (من ${dist.isMinisterial ? 200 : 100})` : `Yearly Final (${dist.isMinisterial ? 200 : 100})`}</option>
           </select>
 
           <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', fontWeight: 600 }}>
@@ -299,7 +302,7 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', fontSize: '13px', fontWeight: 700 }}>
               {topThree.map((t) => (
                 <span key={t.student.id} style={{ padding: '3px 8px', borderRadius: '8px', backgroundColor: 'rgba(245,158,11,0.12)' }}>
-                  {getRankLabel(t.rank)}: {t.name} ({t.percentage}%)
+                  {getRankLabel(t.rank)}: {t.name} ({t.percentageText}%)
                 </span>
               ))}
             </div>
@@ -346,7 +349,7 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
                   ))}
                   <td style={{ textAlign: 'center', fontWeight: 800 }}>{row.total}</td>
                   <td style={{ textAlign: 'center', fontWeight: 800, color: row.passed ? '#047857' : '#dc2626' }}>
-                    {row.percentage}%
+                    {row.percentageText}%
                   </td>
                   <td style={{ textAlign: 'center', fontWeight: 700 }}>{row.estimate}</td>
                   <td style={{ textAlign: 'center' }}>

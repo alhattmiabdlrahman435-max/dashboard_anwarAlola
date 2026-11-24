@@ -291,6 +291,8 @@ class ExportImportController extends Controller
     {
         $scopedClassIds = PermissionService::getScopedClassIds($user, 'grades');
 
+        $yearId = \App\Services\AcademicYearService::resolveId();
+
         $query = DB::table('grades')
             ->join('students', 'grades.student_id', '=', 'students.id')
             ->leftJoin('users as parents', 'students.parent_id', '=', 'parents.id')
@@ -310,6 +312,10 @@ class ExportImportController extends Controller
                 'grades.written',
                 'grades.final_exam'
             );
+
+        if ($yearId) {
+            $query->where('grades.academic_year_id', $yearId);
+        }
 
         if ($scopedClassIds !== null) {
             $query->whereIn('students.class_id', $scopedClassIds);
@@ -645,8 +651,7 @@ class ExportImportController extends Controller
                 $studentCode = "2026" . $stageNum . $seqCount;
             }
 
-            DB::table('students')->insert([
-                'id' => (int)$studentCode,
+            $newStudentId = DB::table('students')->insertGetId([
                 'student_code' => $studentCode,
                 'name_ar' => $studentName,
                 'name_en' => $studentName,
@@ -658,6 +663,18 @@ class ExportImportController extends Controller
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
+
+            $activeYearId = \App\Services\AcademicYearService::resolveId($request);
+            if ($activeYearId) {
+                \App\Models\StudentEnrollment::updateOrCreate(
+                    ['student_id' => $newStudentId, 'academic_year_id' => $activeYearId],
+                    [
+                        'class_id' => $classId,
+                        'status' => 'active',
+                        'tuition_fee' => 0,
+                    ]
+                );
+            }
 
             $imported++;
         }
@@ -1256,8 +1273,7 @@ class ExportImportController extends Controller
                         $studentCode = "2026" . $stageNum . $seqCount;
                     }
 
-                    DB::table('students')->insert([
-                        'id' => (int)$studentCode,
+                    $newChildId = DB::table('students')->insertGetId([
                         'student_code' => $studentCode,
                         'name_ar' => $studentName,
                         'name_en' => $studentName,
@@ -1268,6 +1284,17 @@ class ExportImportController extends Controller
                         'created_at' => now(),
                         'updated_at' => now(),
                     ]);
+                    $activeYearId = \App\Services\AcademicYearService::resolveId($request);
+                    if ($activeYearId) {
+                        \App\Models\StudentEnrollment::updateOrCreate(
+                            ['student_id' => $newChildId, 'academic_year_id' => $activeYearId],
+                            [
+                                'class_id' => $classId,
+                                'status' => 'active',
+                                'tuition_fee' => 0,
+                            ]
+                        );
+                    }
                     $importedStudents++;
                 } else {
                     // Update student class if changed

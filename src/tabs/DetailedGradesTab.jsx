@@ -1,14 +1,16 @@
 import { api } from "../services/api";
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useApp } from '../context/AppContext';
 import { useClasses } from '../contexts/Classes/useClasses';
 import { useAllowedClasses } from '../hooks/useAllowedClasses';
 import { useStudents } from '../contexts/Students/useStudents';
 import { useSubjects } from '../contexts/Subjects/useSubjects';
-import { Download, FileSpreadsheet, Printer } from 'lucide-react';
+import { Download, FileSpreadsheet, Printer, MoreVertical } from 'lucide-react';
 import '../styles/printGrades.css';
 import GradeReconciliationWizard from '../components/grades/GradeReconciliationWizard';
 import GradesDirectPrintModal from '../components/grades/GradesDirectPrintModal';
+import StudentResultsBatchModal from '../components/grades/StudentResultsBatchModal';
 
 // Screen Views
 import SubjectView from '../components/grades/SubjectView';
@@ -41,6 +43,7 @@ export default function DetailedGradesTab() {
     setSelectedGradeSubject,
     setShowPrintModal,
     detailedGrades,
+    getStudentDetailedGrades,
     fetchClassGrades
   } = useApp();
 
@@ -62,7 +65,42 @@ export default function DetailedGradesTab() {
   const [initialPrintSubject, setInitialPrintSubject] = useState('all');
   const [showExcelModal, setShowExcelModal] = useState(false);
   const [showDirectPrintModal, setShowDirectPrintModal] = useState(false);
+  const [showStudentResultsModal, setShowStudentResultsModal] = useState(false);
   const [initialPrintTemplate, setInitialPrintTemplate] = useState('template_1_blank_year');
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const [headerMenuPos, setHeaderMenuPos] = useState({ top: 0, left: 8 });
+  const headerMenuRef = useRef(null);
+  const headerDropdownRef = useRef(null);
+
+  const toggleHeaderMenu = () => {
+    if (!headerMenuOpen && headerMenuRef.current) {
+      const r = headerMenuRef.current.getBoundingClientRect();
+      const menuW = 240;
+      const clampedLeft = Math.max(8, Math.min(r.left, window.innerWidth - menuW - 8));
+      const clampedTop = Math.min(r.bottom + 6, window.innerHeight - 160);
+      setHeaderMenuPos({ top: Math.max(8, clampedTop), left: clampedLeft });
+    }
+    setHeaderMenuOpen((o) => !o);
+  };
+
+  useEffect(() => {
+    if (!headerMenuOpen) return;
+    const onOutside = (e) => {
+      if (
+        headerMenuRef.current && !headerMenuRef.current.contains(e.target) &&
+        (!headerDropdownRef.current || !headerDropdownRef.current.contains(e.target))
+      ) {
+        setHeaderMenuOpen(false);
+      }
+    };
+    const onResize = () => setHeaderMenuOpen(false);
+    document.addEventListener('mousedown', onOutside);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('mousedown', onOutside);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [headerMenuOpen]);
 
   // Calculate unique classes list from classes master table (preserving school logical grade order)
   const classesList = classes.map(c => `${c.grade} - ${c.section}`);
@@ -246,43 +284,76 @@ export default function DetailedGradesTab() {
   };
 
   return (
-    <div className="section-card">
-      {/* Header with Dynamic Print Button */}
-      <div className="section-card-header no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <h3 className="section-card-title headline-small" style={{ fontSize: '18px', margin: 0 }}>
+    <div className="section-card" style={{ paddingTop: '10px' }}>
+      {/* Slim Compact Header with Primary Print & 3-Dots (⋮) Overflow Menu */}
+      <div
+        className="section-card-header no-print"
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '8px',
+          padding: '6px 4px 8px',
+          marginBottom: '8px',
+          borderBottom: '1px solid var(--color-border, #e2e8f0)',
+        }}
+      >
+        <h3 className="section-card-title headline-small" style={{ fontSize: '15.5px', margin: 0 }}>
           📊 {t.detailedGradesTitle}
         </h3>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+          {viewMode === 'class' && ['m1', 'm2', 'm3', 'termTotal'].includes(classPeriod) && canAction('detailedGrades', 'publish', selectedClassId) && (
+            <button
+              className="btn-primary"
+              onClick={handlePublishGrades}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', background: 'var(--gradient-success)', color: 'white', border: 'none', height: '32px', padding: '0 12px', borderRadius: '7px', cursor: 'pointer', fontWeight: 700, fontSize: '12.5px' }}
+            >
+              ✉️ {lang === 'ar' ? 'اعتماد وإرسال' : 'Publish'}
+            </button>
+          )}
+
+          {/* Primary Print Button */}
           <button
             type="button"
-            className="btn-secondary"
-            onClick={() => {
-              const next = !document.body.classList.contains('freeze-columns');
-              if (next) {
-                document.body.classList.add('freeze-columns');
-                localStorage.setItem('freeze_columns', '1');
-              } else {
-                document.body.classList.remove('freeze-columns');
-                localStorage.setItem('freeze_columns', '0');
-              }
-              window.dispatchEvent(new CustomEvent('freeze_columns_changed', { detail: next }));
-              setToastMessage(next ? '📌 تم تجميد عمود الأسماء' : 'تم إلغاء تجميد عمود الأسماء');
-            }}
+            className="btn-elevated"
+            onClick={() => handlePrint(viewMode)}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', height: '32px', padding: '0 12px', fontSize: '12.5px', fontWeight: 700, borderRadius: '7px' }}
+          >
+            <Printer size={14} />
+            {viewMode === 'class'
+              ? (classSubject === 'all'
+                ? (lang === 'ar' ? 'طباعة الكشف العام' : 'Print Class Sheet')
+                : (lang === 'ar' ? `طباعة كشف (${classSubject})` : `Print (${classSubject})`))
+              : viewMode === 'subject'
+                ? (lang === 'ar' ? `طباعة كشف (${selectedGradeSubject || 'المادة'})` : 'Print Subject Sheet')
+                : (lang === 'ar' ? 'طباعة كشف درجات الشهر' : 'Print Monthly Sheet')}
+          </button>
+
+          {/* Per-Student Results & Notices Batch Viewer / Printer / Sender (Track 2) */}
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={() => setShowStudentResultsModal(true)}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: '6px',
-              height: '38px',
+              gap: '5px',
+              background: '#062A5A',
+              color: 'white',
+              border: 'none',
               padding: '0 12px',
-              borderRadius: '8px',
-              fontWeight: '700',
-              cursor: 'pointer'
+              height: '32px',
+              borderRadius: '7px',
+              fontWeight: 700,
+              fontSize: '12.5px',
+              cursor: 'pointer',
             }}
           >
-            📌 {lang === 'ar' ? 'تجميد / تحرير عمود الأسماء' : 'Freeze / Unfreeze Name Column'}
+            📄 {lang === 'ar' ? 'نتائج وإشعارات الطلاب الفردية (معاينة / طباعة / إرسال)' : 'Individual Student Results (Print/Send)'}
           </button>
 
-          {/* Direct Print Templates Button (beside Import/Export as requested) */}
+          {/* Direct Print Templates Button */}
           <button
             type="button"
             className="btn-primary"
@@ -301,101 +372,120 @@ export default function DetailedGradesTab() {
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: '6px',
-              background: 'linear-gradient(135deg, #1e3a8a, #2563eb)',
+              gap: '5px',
+              background: '#1e3a8a',
               color: 'white',
               border: 'none',
-              padding: '0 14px',
-              height: '38px',
-              borderRadius: '8px',
-              fontWeight: '700',
+              padding: '0 12px',
+              height: '32px',
+              borderRadius: '7px',
+              fontWeight: 700,
+              fontSize: '12.5px',
               cursor: 'pointer',
-              boxShadow: '0 2px 8px rgba(37, 99, 235, 0.25)'
             }}
           >
-            <Printer size={16} />
-            {lang === 'ar' ? 'معاينة وطباعة (كشوفات / نتائج / شهادات)' : 'Preview & Print (Sheets / Results / Certificates)'}
+            <Printer size={14} />
+            {lang === 'ar' ? 'معاينة وطباعة الكشوفات المعتمدة' : 'Accredited Grade Sheets & Templates'}
           </button>
 
-          {/* Excel Import / Export Button */}
-          <button 
-            type="button"
-            className="btn-primary"
-            onClick={() => setShowExcelModal(true)}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              background: 'linear-gradient(135deg, #10b981, #059669)',
-              color: 'white',
-              border: 'none',
-              padding: '0 14px',
-              height: '38px',
-              borderRadius: '8px',
-              fontWeight: '600',
-              cursor: 'pointer',
-              boxShadow: '0 2px 8px rgba(16, 185, 129, 0.25)'
-            }}
-          >
-            <FileSpreadsheet size={16} />
-            {lang === 'ar' ? 'استيراد / تصدير كشف الدرجات (Excel)' : 'Excel Grades (Import / Export)'}
-          </button>
-
-          {canAction('grades', 'export') && (
-            <button 
-              className="btn-secondary"
-              onClick={handleExportGrades}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+          {/* 3-Dots (⋮) Overflow Menu for Secondary Actions — Portal above all tables */}
+          <div ref={headerMenuRef} style={{ position: 'relative' }}>
+            <button
+              type="button"
+              onClick={toggleHeaderMenu}
+              title={lang === 'ar' ? 'المزيد من الأوامر' : 'More actions'}
+              aria-label={lang === 'ar' ? 'المزيد من الأوامر' : 'More actions'}
+              style={{
+                height: '32px',
+                width: '32px',
+                borderRadius: '7px',
+                border: '1px solid var(--color-border, #cbd5e1)',
+                background: headerMenuOpen ? '#e2e8f0' : 'var(--color-surface, #ffffff)',
+                color: 'var(--color-text-primary, #1e293b)',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
             >
-              <Download size={16} />
-              {lang === 'ar' ? 'تصدير CSV' : 'Export CSV'}
+              <MoreVertical size={16} />
             </button>
-          )}
 
-          {viewMode === 'class' ? (
-            <div style={{ display: 'flex', gap: '8px' }}>
-              {['m1', 'm2', 'm3', 'termTotal'].includes(classPeriod) && canAction('detailedGrades', 'publish', selectedClassId) && (
-                <button
-                  className="btn-primary"
-                  onClick={handlePublishGrades}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'var(--gradient-success)', color: 'white', border: 'none', padding: '0 16px', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold' }}
-                >
-                  ✉️ {lang === 'ar' ? 'اعتماد وإرسال الدرجات' : 'Publish Grades'}
-                </button>
-              )}
-              <button 
-                className="btn-elevated"
-                onClick={() => handlePrint('class')}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+            {headerMenuOpen && createPortal(
+              <div
+                ref={headerDropdownRef}
+                dir="rtl"
+                style={{
+                  position: 'fixed',
+                  top: `${headerMenuPos.top}px`,
+                  left: `${headerMenuPos.left}px`,
+                  width: '240px',
+                  maxWidth: 'calc(100vw - 16px)',
+                  background: 'var(--color-surface, #ffffff)',
+                  border: '1px solid var(--color-border, #cbd5e1)',
+                  borderRadius: '8px',
+                  boxShadow: '0 12px 30px rgba(15, 23, 42, 0.22)',
+                  padding: '5px',
+                  zIndex: 99999,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '3px',
+                }}
               >
-                {classSubject === 'all' 
-                  ? (lang === 'ar' ? '🖨️ طباعة كشف المحصلة العام (A4 بالعرض)' : '🖨️ Print General Class Sheet (Landscape)')
-                  : (lang === 'ar' ? `🖨️ طباعة كشف رصد مادة (${classSubject}) للمعلم` : `🖨️ Print Teacher Sheet (${classSubject})`)}
-              </button>
-            </div>
-          ) : (
-            <button 
-              className="btn-elevated"
-              onClick={() => handlePrint(viewMode)}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-            >
-              {viewMode === 'subject'
-                ? (lang === 'ar' ? `🖨️ طباعة كشف درجات (${selectedGradeSubject || 'المادة'})` : '🖨️ Print Subject Sheet')
-                : (lang === 'ar' ? '🖨️ طباعة كشف درجات الشهر' : '🖨️ Print Monthly Sheet')}
-            </button>
-          )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !document.body.classList.contains('freeze-columns');
+                    if (next) {
+                      document.body.classList.add('freeze-columns');
+                      localStorage.setItem('freeze_columns', '1');
+                    } else {
+                      document.body.classList.remove('freeze-columns');
+                      localStorage.setItem('freeze_columns', '0');
+                    }
+                    window.dispatchEvent(new CustomEvent('freeze_columns_changed', { detail: next }));
+                    setToastMessage(next ? '📌 تم تجميد عمود الأسماء' : 'تم إلغاء تجميد عمود الأسماء');
+                    setHeaderMenuOpen(false);
+                  }}
+                  style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%', padding: '7px 10px', border: 'none', borderRadius: '6px', background: 'transparent', color: '#1e293b', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer', textAlign: 'right' }}
+                >
+                  <span>📌</span>
+                  <span>{lang === 'ar' ? 'تجميد / تحرير عمود الأسماء' : 'Freeze / Unfreeze Name Column'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowExcelModal(true); setHeaderMenuOpen(false); }}
+                  style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%', padding: '7px 10px', border: 'none', borderRadius: '6px', background: 'transparent', color: '#047857', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer', textAlign: 'right' }}
+                >
+                  <FileSpreadsheet size={15} />
+                  <span>{lang === 'ar' ? 'استيراد / تصدير Excel' : 'Excel Grades (Import / Export)'}</span>
+                </button>
+                {canAction('grades', 'export') && (
+                  <button
+                    type="button"
+                    onClick={() => { handleExportGrades(); setHeaderMenuOpen(false); }}
+                    style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%', padding: '7px 10px', border: 'none', borderRadius: '6px', background: 'transparent', color: '#334155', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer', textAlign: 'right' }}
+                  >
+                    <Download size={15} />
+                    <span>{lang === 'ar' ? 'تصدير CSV' : 'Export CSV'}</span>
+                  </button>
+                )}
+              </div>,
+              document.body
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Segmented Control / View Mode Tabs */}
+      {/* Compact Segmented Control / View Mode Tabs */}
       <div className="no-print" style={{
         display: 'flex',
         flexWrap: 'wrap',
-        gap: '8px',
-        padding: '4px',
+        gap: '4px',
+        padding: '3px',
         backgroundColor: 'var(--color-bg-container, #f1f5f9)',
-        borderRadius: '12px',
-        marginBottom: '20px',
+        borderRadius: '10px',
+        marginBottom: '8px',
         border: '1px solid var(--color-border)'
       }}>
         <button
@@ -538,13 +628,13 @@ export default function DetailedGradesTab() {
       {/* Dynamic Selection Bar */}
       <div style={{
         display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-        gap: 'var(--space-md)',
-        padding: 'var(--space-md)',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
+        gap: '10px',
+        padding: '8px 12px',
         backgroundColor: 'var(--color-surface)',
-        borderRadius: 'var(--radius-card)',
+        borderRadius: '10px',
         border: '1px solid var(--color-border)',
-        marginBottom: '20px'
+        marginBottom: '10px'
       }} className="no-print">
         
         {/* Dynamic selector 1: Student (with Class Filter + Search) or Class */}
@@ -860,6 +950,22 @@ export default function DetailedGradesTab() {
 
         </div>
       </div>
+
+      {/* Per-Student Monthly Results & Mid-Year Notices Batch Modal (Track 2) */}
+      <StudentResultsBatchModal
+        isOpen={showStudentResultsModal}
+        onClose={() => setShowStudentResultsModal(false)}
+        classes={classes}
+        students={students}
+        subjects={subjects}
+        selectedClass={selectedClass}
+        selectedGradeTerm={selectedGradeTerm}
+        selectedMonth={viewMode === 'month' || viewMode === 'monthlySheet' ? selectedMonth : (['m1', 'm2', 'm3'].includes(classPeriod) ? classPeriod : 'm1')}
+        initialCalendarMonthName={selectedCalendarMonthName}
+        getStudentDetailedGrades={getStudentDetailedGrades}
+        fetchClassGrades={fetchClassGrades}
+        setToastMessage={setToastMessage}
+      />
 
       {/* Direct Print Ready Templates Modal (6 Official Templates) */}
       <GradesDirectPrintModal

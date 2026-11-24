@@ -358,7 +358,7 @@ class ReportController extends Controller implements HasMiddleware
          $user = $request->user();
          $scopedClassIds = PermissionService::getScopedClassIds($user, 'teacherReports');
 
-         $query = Report::query();
+         $query = Report::forAcademicYear();
          if ($scopedClassIds !== null) {
              $studentIds = Student::whereIn('class_id', $scopedClassIds)->pluck('id')->toArray();
              $query->whereIn('student_id', $studentIds);

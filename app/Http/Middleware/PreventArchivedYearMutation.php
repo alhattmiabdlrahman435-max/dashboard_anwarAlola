@@ -5,13 +5,15 @@ namespace App\Http\Middleware;
 use App\Services\AcademicYearService;
 use Closure;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 use Symfony\Component\HttpFoundation\Response;
 
 class PreventArchivedYearMutation
 {
     /**
-     * Block write operations (POST/PUT/PATCH/DELETE) when the active request targets an archived academic year,
-     * except for academic-year management, backups, and authentication endpoints.
+     * Block write operations (POST/PUT/PATCH/DELETE) when the active request targets an archived academic year.
+     * NOTE (DEC-03): Silent `force_archived_edit` bypass has been permanently removed.
+     * Modifying an archived year requires explicit `reopen` with special permission & audit reason.
      */
     public function handle(Request $request, Closure $next): Response
     {
@@ -19,37 +21,25 @@ class PreventArchivedYearMutation
             return $next($request);
         }
 
-        $path = ltrim($request->path(), '/');
-
-        // Emergency bypass flag: strictly permitted for authenticated admins / super_admins only
-        if ($request->boolean('force_archived_edit')) {
-            $userRole = $request->user()?->role;
-            if (in_array($userRole, ['admin', 'super_admin'], true)) {
-                return $next($request);
-            }
+        if (!Schema::hasTable('academic_years')) {
+            return $next($request);
         }
 
-        // Mutating endpoints that write grades (e.g. second-round scores) MUST NOT bypass the archived year lock
-        $isSecondRoundPromotion = str_starts_with($path, 'api/academic-years/promotion/second-round');
-
-        $allowedPrefixes = [
-            'api/academic-years',
-            'api/backups',
-            'api/auth',
-            'api/login',
-            'api/logout',
-        ];
-
-        if (!$isSecondRoundPromotion) {
-            foreach ($allowedPrefixes as $prefix) {
-                if (str_starts_with($path, $prefix)) {
-                    return $next($request);
-                }
-            }
+        $path = ltrim($request->path(), '/');
+        if (AuthorizeAcademicYearAccess::isExemptPath($path)) {
+            return $next($request);
         }
 
         $year = AcademicYearService::resolve($request);
-        if ($year && $year->status === 'archived') {
+        if (!$year) {
+            return response()->json([
+                'success' => false,
+                'code' => 'NO_ACTIVE_ACADEMIC_YEAR_CONFIGURED',
+                'message' => 'لم يتم تهيئة عام دراسي حالي في النظام بعد؛ لا يمكن تنفيذ عمليات تشغيلية قبل إنشاء العام الأول.',
+            ], 409);
+        }
+
+        if ($year->status === 'archived') {
             return response()->json([
                 'success' => false,
                 'code' => 'ARCHIVED_YEAR_READONLY',

@@ -103,6 +103,7 @@ export const AuthProvider = ({ children }) => {
       }
     }
     localStorage.removeItem("auth_token");
+    localStorage.removeItem("selected_academic_year_id");
     setIsAuthenticated(false);
     setCurrentUser(null);
   }, []);

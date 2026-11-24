@@ -112,8 +112,10 @@ class HomeworkReportController extends Controller implements HasMiddleware
             }
         }
 
-        // ===== مواد الصف: teacher_subjects ∪ الجدول الدراسي ∪ مواد لها واجبات هذا الشهر =====
-        $teacherSubjects = TeacherSubject::where('class_id', $classId)
+        // ===== مواد الصف: teacher_subjects ∪ الجدول الدراسي ∪ مواد لها واجبات هذا الشهر (معزولة بالعام) =====
+        $yearId = \App\Services\AcademicYearService::resolveId($request);
+        $teacherSubjects = TeacherSubject::forAcademicYear($yearId)
+            ->where('class_id', $classId)
             ->with('teacher:id,name,name_ar')
             ->get(['id', 'teacher_id', 'subject_id', 'class_id']);
 
@@ -126,7 +128,7 @@ class HomeworkReportController extends Controller implements HasMiddleware
         }
 
         $subjectIds = collect($teacherSubjects->pluck('subject_id'))
-            ->merge(Schedule::where('class_id', $classId)->pluck('subject_id'))
+            ->merge(Schedule::forAcademicYear($yearId)->where('class_id', $classId)->pluck('subject_id'))
             ->merge(array_keys($homework))
             ->filter()
             ->unique()

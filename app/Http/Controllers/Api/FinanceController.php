@@ -180,6 +180,12 @@ class FinanceController extends Controller implements HasMiddleware
             ], 403);
         }
 
+        $yearId = AcademicYearService::resolveId($request);
+        $lockSvc = app(\App\Services\OperationLockService::class);
+        if ($lockResp = $lockSvc->financialLockResponse($lockSvc->findFinancialLock($yearId, (string) $request->payment_date), (string) $request->payment_date)) {
+            return $lockResp;
+        }
+
         $refNo = $request->reference_no;
         if (empty($refNo)) {
             do {

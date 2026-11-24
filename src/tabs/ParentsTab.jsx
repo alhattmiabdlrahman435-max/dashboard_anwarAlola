@@ -692,7 +692,7 @@ export default function ParentsTab() {
     <div class="sr-title-bar">
       <div class="sr-meta-bar">
         ${showClassMeta ? `<div class="sr-meta-item">الصف والشعبة: <strong>${className}</strong></div>` : `<div class="sr-meta-item">النطاق: <strong>جميع الصفوف الدراسية</strong></div>`}
-        <div class="sr-meta-item">العام الدراسي: <strong>1447-1448هـ (2025-2026م)</strong></div>
+        <div class="sr-meta-item">العام الدراسي: <strong>${localStorage.getItem('selected_academic_year_label') || ''}</strong></div>
         <div class="sr-meta-item">إجمالي أولياء الأمور: <strong>${parentsToPrint.length} ولي أمر</strong></div>
         <div class="sr-meta-item">التاريخ: <strong>${todayStr}</strong></div>
       </div>

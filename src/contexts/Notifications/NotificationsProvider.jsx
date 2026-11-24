@@ -130,7 +130,9 @@ export default function NotificationsProvider({ children }) {
 
     if (newNotification.type === "student") {
       targetType = "by_student";
-      targetId = newNotification.studentId;
+      targetId = (newNotification.studentIds && newNotification.studentIds.length > 0)
+        ? newNotification.studentIds[0]
+        : newNotification.studentId;
     } else if (newNotification.type === "class") {
       targetType = "by_class";
       targetId = newNotification.classId;
@@ -145,7 +147,7 @@ export default function NotificationsProvider({ children }) {
 
     if (token) {
       // Safety net: a targeted notification must never be sent without its exact target id
-      if (['by_student', 'by_class', 'specific_teacher'].includes(targetType) && !targetId) {
+      if (['by_student', 'by_class', 'specific_teacher'].includes(targetType) && !targetId && (!newNotification.studentIds || newNotification.studentIds.length === 0)) {
         setToastMessage(lang === 'ar'
           ? 'تعذر الإرسال: لم يتم تحديد الجهة المستهدفة بدقة.'
           : 'Send aborted: the exact recipient was not specified.');
@@ -157,6 +159,7 @@ export default function NotificationsProvider({ children }) {
           content: newNotification.content,
           target_type: targetType,
           target_id: targetId,
+          student_ids: newNotification.studentIds || (targetId ? [targetId] : []),
         })
         .then((data) => {
           if (data.success) {

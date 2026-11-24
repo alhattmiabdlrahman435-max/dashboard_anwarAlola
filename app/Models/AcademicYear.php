@@ -9,11 +9,17 @@ class AcademicYear extends Model
 {
     protected $fillable = [
         'name',
+        'hijri_year',
         'start_date',
         'end_date',
         'is_current',
         'status',
         'created_by',
+        'closed_at',
+        'closed_by',
+        'reopened_at',
+        'reopened_by',
+        'policies_json',
     ];
 
     protected $casts = [
@@ -21,6 +27,9 @@ class AcademicYear extends Model
         'start_date' => 'date:Y-m-d',
         'end_date' => 'date:Y-m-d',
         'is_current' => 'boolean',
+        'closed_at' => 'datetime',
+        'reopened_at' => 'datetime',
+        'policies_json' => 'array',
     ];
 
     public function enrollments(): HasMany
@@ -51,5 +60,20 @@ class AcademicYear extends Model
     public function examSchedules(): HasMany
     {
         return $this->hasMany(ExamSchedule::class, 'academic_year_id');
+    }
+
+    public function auditLogs(): HasMany
+    {
+        return $this->hasMany(AcademicYearAuditLog::class, 'academic_year_id');
+    }
+
+    public function gradeLocks(): HasMany
+    {
+        return $this->hasMany(GradeLock::class, 'academic_year_id');
+    }
+
+    public function financialLocks(): HasMany
+    {
+        return $this->hasMany(FinancialLock::class, 'academic_year_id');
     }
 }

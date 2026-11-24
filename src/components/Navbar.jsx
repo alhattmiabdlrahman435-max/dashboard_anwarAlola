@@ -1,14 +1,20 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../contexts/Auth/useAuth';
 import { useAcademicYear } from '../contexts/AcademicYear/AcademicYearContext';
 import { useNotifications } from '../contexts/Notifications/useNotifications';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Menu, Globe, Sun, Moon, Bell, Mail, Settings, LogOut, Pin, Calendar, Plus, Check, Archive, X, GraduationCap, Lock, Unlock, BarChart3 } from 'lucide-react';
+import { Menu, Globe, Sun, Moon, Bell, Mail, Settings, LogOut, Pin, Calendar, Plus, Check, Archive, X, GraduationCap, Lock, Unlock, BarChart3, History, Wallet } from 'lucide-react';
 import InstallAppButton from './InstallAppButton';
 import AcademicYearPromotionModal from './AcademicYearPromotionModal';
 import AcademicYearCompareModal from './AcademicYearCompareModal';
-import { api } from '../services/api';
+import AcademicYearCloseReopenModal from './AcademicYearCloseReopenModal';
+import AcademicYearAuditLogsModal from './AcademicYearAuditLogsModal';
+import GradeLocksModal from './GradeLocksModal';
+import FinancialLocksModal from './FinancialLocksModal';
+import SchoolGovernanceHubModal from './SchoolGovernanceHubModal';
+import { canGovernanceAction } from '../utils/academicYearErrors';
 
 import sloganLogo from '../assets/slogan.jpeg';
 
@@ -35,16 +41,58 @@ export default function Navbar() {
     switchAcademicYear,
     createAcademicYear,
     setCurrentAcademicYear,
-    fetchAcademicYears,
+    closeAcademicYear,
+    reopenAcademicYear,
   } = useAcademicYear();
 
   const [showYearDropdown, setShowYearDropdown] = useState(false);
+  const yearDropdownRef = useRef(null);
+
+  useEffect(() => {
+    if (!showYearDropdown) return undefined;
+    const handleOutsideClick = (event) => {
+      if (yearDropdownRef.current && !yearDropdownRef.current.contains(event.target)) {
+        setShowYearDropdown(false);
+      }
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        setShowYearDropdown(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('touchstart', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('touchstart', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showYearDropdown]);
   const [showNewYearModal, setShowNewYearModal] = useState(false);
   const [showPromotionModal, setShowPromotionModal] = useState(false);
   const [showCompareModal, setShowCompareModal] = useState(false);
+  const [closeReopenState, setCloseReopenState] = useState(null); // { mode: 'close' | 'reopen', year }
+  const [showAuditLogsModal, setShowAuditLogsModal] = useState(false);
+  const [showGradeLocksModal, setShowGradeLocksModal] = useState(false);
+  const [showFinancialLocksModal, setShowFinancialLocksModal] = useState(false);
+  const [showGovernanceHubModal, setShowGovernanceHubModal] = useState(false);
   const [savingYear, setSavingYear] = useState(false);
+
+  const canCreateYear = canGovernanceAction(currentUser, 'academicYears', 'create');
+  const canSetCurrentYear = canGovernanceAction(currentUser, 'academicYears', 'set_current');
+  const canCloseYear = canGovernanceAction(currentUser, 'academicYears', 'close');
+  const canReopenYear = canGovernanceAction(currentUser, 'academicYears', 'reopen');
+  const canAuditYears = canGovernanceAction(currentUser, 'academicYears', 'audit');
+  const canPromoteYears = canGovernanceAction(currentUser, 'academicYears', 'promote');
+  const canCompareYears = canGovernanceAction(currentUser, 'academicYears', 'compare');
+  const canManageGradeLocks = canGovernanceAction(currentUser, 'gradeLocks', 'manage');
+  const canManageFinancialLocks = canGovernanceAction(currentUser, 'financialLocks', 'manage');
+  const hasAnyGovernanceMenuAction =
+    canCreateYear || canPromoteYears || canCompareYears || canAuditYears || canManageGradeLocks || canManageFinancialLocks;
   const [newYearForm, setNewYearForm] = useState({
     name: '',
+    hijri_year: '',
     start_date: '',
     end_date: '',
     is_current: false,
@@ -52,18 +100,19 @@ export default function Navbar() {
 
   const handleCreateYearSubmit = async (e) => {
     e.preventDefault();
-    if (!newYearForm.name.trim()) return;
+    if (!newYearForm.name.trim() || !newYearForm.start_date || !newYearForm.end_date) return;
     setSavingYear(true);
     try {
       await createAcademicYear({
         name: newYearForm.name.trim(),
-        start_date: newYearForm.start_date || null,
-        end_date: newYearForm.end_date || null,
+        hijri_year: newYearForm.hijri_year.trim() || null,
+        start_date: newYearForm.start_date,
+        end_date: newYearForm.end_date,
         is_current: Boolean(newYearForm.is_current),
       });
       setToastMessage?.(lang === 'ar' ? `تم إنشاء العام الدراسي ${newYearForm.name} بنجاح` : `Academic year ${newYearForm.name} created`);
       setShowNewYearModal(false);
-      setNewYearForm({ name: '', start_date: '', end_date: '', is_current: false });
+      setNewYearForm({ name: '', hijri_year: '', start_date: '', end_date: '', is_current: false });
     } catch (err) {
       setToastMessage?.(err?.message || (lang === 'ar' ? 'تعذر إنشاء العام الدراسي' : 'Failed to create academic year'));
     } finally {
@@ -177,7 +226,7 @@ export default function Navbar() {
 
       <div className="header-actions">
         {/* محوّل العام الدراسي */}
-        <div style={{ position: 'relative' }}>
+        <div ref={yearDropdownRef} style={{ position: 'relative' }}>
           <button
             type="button"
             className="lang-btn"
@@ -202,10 +251,27 @@ export default function Navbar() {
           {showYearDropdown && (
             <div
               className="profile-dropdown-container glass-panel animate-scale-up"
-              style={{ minWidth: '240px', padding: '10px', zIndex: 1200 }}
+              style={{ minWidth: '250px', padding: '10px', zIndex: 1200 }}
             >
-              <div style={{ fontSize: '12px', fontWeight: 700, padding: '4px 8px 8px', opacity: 0.75, borderBottom: '1px solid rgba(148,163,184,0.2)', marginBottom: '6px' }}>
-                {lang === 'ar' ? 'الأعوام الدراسية' : 'Academic Years'}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '12px', fontWeight: 700, padding: '4px 8px 8px', opacity: 0.85, borderBottom: '1px solid rgba(148,163,184,0.2)', marginBottom: '6px' }}>
+                <span>{lang === 'ar' ? 'الأعوام الدراسية' : 'Academic Years'}</span>
+                <button
+                  type="button"
+                  onClick={() => setShowYearDropdown(false)}
+                  title={lang === 'ar' ? 'إغلاق القائمة' : 'Close menu'}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    cursor: 'pointer',
+                    color: 'inherit',
+                    padding: '2px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    borderRadius: '4px',
+                  }}
+                >
+                  <X size={14} />
+                </button>
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '220px', overflowY: 'auto' }}>
                 {academicYears.map((yr) => {
@@ -251,98 +317,189 @@ export default function Navbar() {
                         )}
                       </button>
                       {isSelected && <Check size={14} style={{ color: '#2563eb' }} />}
-                      {currentUser?.role === 'admin' && !yr.is_current && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                const res = await api.post(`/api/academic-years/${yr.id}/toggle-archive`);
-                                await fetchAcademicYears();
-                                setToastMessage?.(res?.message || (lang === 'ar' ? 'تم تحديث حالة الأرشفة' : 'Archive status updated'));
-                              } catch (err) {
-                                setToastMessage?.(err?.message || (lang === 'ar' ? 'تعذر تحديث حالة الأرشفة' : 'Failed to toggle archive'));
-                              }
-                            }}
-                            title={yr.status === 'archived' ? (lang === 'ar' ? 'إلغاء القفل (فتح للتعديل)' : 'Unlock Year') : (lang === 'ar' ? 'قفل الأرشيف (قراءة فقط)' : 'Lock Archive (Read-only)')}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              padding: '3px 5px',
-                              borderRadius: '6px',
-                              border: '1px solid rgba(148,163,184,0.35)',
-                              background: yr.status === 'archived' ? 'rgba(245,158,11,0.15)' : 'transparent',
-                              cursor: 'pointer',
-                              color: yr.status === 'archived' ? '#b45309' : 'inherit',
-                            }}
-                          >
-                            {yr.status === 'archived' ? <Lock size={12} /> : <Unlock size={12} />}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
+                      {yr.status === 'archived' && canReopenYear && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowYearDropdown(false);
+                            setCloseReopenState({ mode: 'reopen', year: yr });
+                          }}
+                          title={lang === 'ar' ? 'إعادة فتح العام المؤرشف (يتطلب سبباً موثقاً)' : 'Reopen Archived Year (Requires Reason)'}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            padding: '3px 5px',
+                            borderRadius: '6px',
+                            border: '1px solid rgba(245,158,11,0.45)',
+                            background: 'rgba(245,158,11,0.15)',
+                            cursor: 'pointer',
+                            color: '#b45309',
+                          }}
+                        >
+                          <Lock size={12} />
+                        </button>
+                      )}
+                      {yr.status !== 'archived' && canCloseYear && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowYearDropdown(false);
+                            setCloseReopenState({ mode: 'close', year: yr });
+                          }}
+                          title={
+                            yr.is_current
+                              ? lang === 'ar'
+                                ? 'إقفال العام الحالي والانتقال لعام بديل'
+                                : 'Close Current Year & Switch to Replacement'
+                              : lang === 'ar'
+                                ? 'إقفال وأرشفة العام (قراءة فقط)'
+                                : 'Close & Archive Year (Read-only)'
+                          }
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            padding: '3px 5px',
+                            borderRadius: '6px',
+                            border: '1px solid rgba(148,163,184,0.35)',
+                            background: 'transparent',
+                            cursor: 'pointer',
+                            color: 'inherit',
+                          }}
+                        >
+                          <Unlock size={12} />
+                        </button>
+                      )}
+                      {!yr.is_current && yr.status !== 'archived' && canSetCurrentYear && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
                               await setCurrentAcademicYear(yr.id);
                               setToastMessage?.(lang === 'ar' ? `تم تعيين ${yr.name} كعام حالي` : `${yr.name} set as current`);
                               setShowYearDropdown(false);
-                            }}
-                            title={lang === 'ar' ? 'تعيين كعام حالي' : 'Set as current'}
-                            style={{
-                              fontSize: '10px',
-                              padding: '2px 6px',
-                              borderRadius: '6px',
-                              border: '1px solid rgba(148,163,184,0.35)',
-                              background: 'transparent',
-                              cursor: 'pointer',
-                              color: 'inherit',
-                            }}
-                          >
-                            {lang === 'ar' ? 'تفعيل' : 'Activate'}
-                          </button>
-                        </>
+                            } catch (err) {
+                              setToastMessage?.(err?.message || (lang === 'ar' ? 'تعذر تعيين العام الحالي' : 'Failed to set current year'), 'error');
+                            }
+                          }}
+                          title={lang === 'ar' ? 'تعيين كعام حالي' : 'Set as current'}
+                          style={{
+                            fontSize: '10px',
+                            padding: '2px 6px',
+                            borderRadius: '6px',
+                            border: '1px solid rgba(148,163,184,0.35)',
+                            background: 'transparent',
+                            cursor: 'pointer',
+                            color: 'inherit',
+                          }}
+                        >
+                          {lang === 'ar' ? 'تفعيل' : 'Activate'}
+                        </button>
                       )}
                     </div>
                   );
                 })}
               </div>
 
-              {['admin', 'super_admin'].includes(currentUser?.role) && (
+              {hasAnyGovernanceMenuAction && (
                 <div style={{ marginTop: '8px', borderTop: '1px solid rgba(148,163,184,0.2)', paddingTop: '8px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <button
-                    type="button"
-                    className="dropdown-link-btn"
-                    style={{ width: '100%' }}
-                    onClick={() => {
-                      setShowYearDropdown(false);
-                      setShowNewYearModal(true);
-                    }}
-                  >
-                    <Plus size={14} />
-                    <span>{lang === 'ar' ? 'إضافة عام دراسي جديد' : 'New Academic Year'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="dropdown-link-btn"
-                    style={{ width: '100%', color: '#1d4ed8', fontWeight: 700 }}
-                    onClick={() => {
-                      setShowYearDropdown(false);
-                      setShowPromotionModal(true);
-                    }}
-                  >
-                    <GraduationCap size={14} />
-                    <span>{lang === 'ar' ? 'ترحيل الطلاب للعام الجديد' : 'Promote Students'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="dropdown-link-btn"
-                    style={{ width: '100%', color: '#0f766e', fontWeight: 700 }}
-                    onClick={() => {
-                      setShowYearDropdown(false);
-                      setShowCompareModal(true);
-                    }}
-                  >
-                    <BarChart3 size={14} />
-                    <span>{lang === 'ar' ? 'مقارنة الأعوام الدراسية' : 'Compare Academic Years'}</span>
-                  </button>
+                  {canCreateYear && (
+                    <button
+                      type="button"
+                      className="dropdown-link-btn"
+                      style={{ width: '100%' }}
+                      onClick={() => {
+                        setShowYearDropdown(false);
+                        setShowNewYearModal(true);
+                      }}
+                    >
+                      <Plus size={14} />
+                      <span>{lang === 'ar' ? 'إضافة عام دراسي جديد' : 'New Academic Year'}</span>
+                    </button>
+                  )}
+                  {canPromoteYears && (
+                    <button
+                      type="button"
+                      className="dropdown-link-btn"
+                      style={{ width: '100%', color: '#1d4ed8', fontWeight: 700 }}
+                      onClick={() => {
+                        setShowYearDropdown(false);
+                        setShowPromotionModal(true);
+                      }}
+                    >
+                      <GraduationCap size={14} />
+                      <span>{lang === 'ar' ? 'ترحيل الطلاب للعام الجديد' : 'Promote Students'}</span>
+                    </button>
+                  )}
+                  {canCompareYears && (
+                    <button
+                      type="button"
+                      className="dropdown-link-btn"
+                      style={{ width: '100%', color: '#0f766e', fontWeight: 700 }}
+                      onClick={() => {
+                        setShowYearDropdown(false);
+                        setShowCompareModal(true);
+                      }}
+                    >
+                      <BarChart3 size={14} />
+                      <span>{lang === 'ar' ? 'مقارنة الأعوام الدراسية' : 'Compare Academic Years'}</span>
+                    </button>
+                  )}
+                  {canAuditYears && (
+                    <button
+                      type="button"
+                      className="dropdown-link-btn"
+                      style={{ width: '100%', color: '#2563eb', fontWeight: 700 }}
+                      onClick={() => {
+                        setShowYearDropdown(false);
+                        setShowAuditLogsModal(true);
+                      }}
+                    >
+                      <History size={14} />
+                      <span>{lang === 'ar' ? 'سجل تدقيق العام الدراسي' : 'Academic Year Audit Log'}</span>
+                    </button>
+                  )}
+                  {canManageGradeLocks && (
+                    <button
+                      type="button"
+                      className="dropdown-link-btn"
+                      style={{ width: '100%', color: '#7c3aed', fontWeight: 700 }}
+                      onClick={() => {
+                        setShowYearDropdown(false);
+                        setShowGradeLocksModal(true);
+                      }}
+                    >
+                      <Lock size={14} />
+                      <span>{lang === 'ar' ? 'أقفال عمليات الدرجات' : 'Grade Operation Locks'}</span>
+                    </button>
+                  )}
+                  {canManageFinancialLocks && (
+                    <button
+                      type="button"
+                      className="dropdown-link-btn"
+                      style={{ width: '100%', color: '#0f766e', fontWeight: 700 }}
+                      onClick={() => {
+                        setShowYearDropdown(false);
+                        setShowFinancialLocksModal(true);
+                      }}
+                    >
+                      <Wallet size={14} />
+                      <span>{lang === 'ar' ? 'الأقفال المالية بالتاريخ' : 'Financial Date Locks'}</span>
+                    </button>
+                  )}
+                  {['admin', 'super_admin'].includes(currentUser?.role) && (
+                    <button
+                      type="button"
+                      className="dropdown-link-btn"
+                      style={{ width: '100%', color: '#0369a1', fontWeight: 700 }}
+                      onClick={() => {
+                        setShowYearDropdown(false);
+                        setShowGovernanceHubModal(true);
+                      }}
+                    >
+                      <Settings size={14} />
+                      <span>{lang === 'ar' ? 'إعدادات المدرسة والتقويم والنسخ' : 'School Settings, Calendar & Copy'}</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -553,6 +710,8 @@ export default function Navbar() {
         </div>
       </div>
 
+      {typeof document !== 'undefined' && createPortal(
+        <>
       {showNewYearModal && (
         <div
           className="modal-overlay"
@@ -586,13 +745,26 @@ export default function Navbar() {
                   style={{ width: '100%', padding: '8px 10px', borderRadius: '8px', border: '1px solid rgba(148,163,184,0.4)' }}
                 />
               </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
+                  {lang === 'ar' ? 'العام الهجري (اختياري)' : 'Hijri Year (Optional)'}
+                </label>
+                <input
+                  type="text"
+                  placeholder="1449-1450هـ"
+                  value={newYearForm.hijri_year}
+                  onChange={(e) => setNewYearForm((p) => ({ ...p, hijri_year: e.target.value }))}
+                  style={{ width: '100%', padding: '8px 10px', borderRadius: '8px', border: '1px solid rgba(148,163,184,0.4)' }}
+                />
+              </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
-                    {lang === 'ar' ? 'تاريخ البداية' : 'Start Date'}
+                    {lang === 'ar' ? 'تاريخ البداية *' : 'Start Date *'}
                   </label>
                   <input
                     type="date"
+                    required
                     value={newYearForm.start_date}
                     onChange={(e) => setNewYearForm((p) => ({ ...p, start_date: e.target.value }))}
                     style={{ width: '100%', padding: '7px 8px', borderRadius: '8px', border: '1px solid rgba(148,163,184,0.4)' }}
@@ -600,10 +772,11 @@ export default function Navbar() {
                 </div>
                 <div>
                   <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
-                    {lang === 'ar' ? 'تاريخ النهاية' : 'End Date'}
+                    {lang === 'ar' ? 'تاريخ النهاية *' : 'End Date *'}
                   </label>
                   <input
                     type="date"
+                    required
                     value={newYearForm.end_date}
                     onChange={(e) => setNewYearForm((p) => ({ ...p, end_date: e.target.value }))}
                     style={{ width: '100%', padding: '7px 8px', borderRadius: '8px', border: '1px solid rgba(148,163,184,0.4)' }}
@@ -694,6 +867,65 @@ export default function Navbar() {
           setToastMessage={setToastMessage}
           onClose={() => setShowCompareModal(false)}
         />
+      )}
+
+      {closeReopenState && (
+        <AcademicYearCloseReopenModal
+          mode={closeReopenState.mode}
+          year={closeReopenState.year}
+          academicYears={academicYears}
+          lang={lang}
+          darkMode={darkMode}
+          onClose={() => setCloseReopenState(null)}
+          onConfirmClose={closeAcademicYear}
+          onConfirmReopen={reopenAcademicYear}
+          setToastMessage={setToastMessage}
+        />
+      )}
+
+      {showAuditLogsModal && (
+        <AcademicYearAuditLogsModal
+          academicYears={academicYears}
+          initialYearId={selectedYear?.id}
+          lang={lang}
+          darkMode={darkMode}
+          onClose={() => setShowAuditLogsModal(false)}
+          setToastMessage={setToastMessage}
+        />
+      )}
+
+      {showGradeLocksModal && (
+        <GradeLocksModal
+          selectedYear={selectedYear}
+          lang={lang}
+          darkMode={darkMode}
+          onClose={() => setShowGradeLocksModal(false)}
+          setToastMessage={setToastMessage}
+        />
+      )}
+
+      {showFinancialLocksModal && (
+        <FinancialLocksModal
+          selectedYear={selectedYear}
+          lang={lang}
+          darkMode={darkMode}
+          onClose={() => setShowFinancialLocksModal(false)}
+          setToastMessage={setToastMessage}
+        />
+      )}
+
+      {showGovernanceHubModal && (
+        <SchoolGovernanceHubModal
+          academicYears={academicYears}
+          selectedYear={selectedYear}
+          lang={lang}
+          darkMode={darkMode}
+          onClose={() => setShowGovernanceHubModal(false)}
+          setToastMessage={setToastMessage}
+        />
+      )}
+        </>,
+        document.body
       )}
     </header>
   );

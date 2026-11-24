@@ -54,7 +54,22 @@ class AbsenceRequestController extends Controller implements HasMiddleware
                 $q->where('class_id', $request->input('class_id'));
             });
         }
-        if ($request->filled('date')) {
+        if ($request->filled('from_date') && $request->filled('to_date')) {
+            $fromDate = $request->input('from_date');
+            $toDate = $request->input('to_date');
+            $query->where(function($q) use ($fromDate, $toDate) {
+                $q->where(function($sub) use ($fromDate, $toDate) {
+                    $sub->whereDate('start_date', '<=', $toDate)
+                        ->whereDate('end_date', '>=', $fromDate);
+                })->orWhereBetween('created_at', [$fromDate . ' 00:00:00', $toDate . ' 23:59:59']);
+            });
+        } elseif ($request->filled('from_date')) {
+            $fromDate = $request->input('from_date');
+            $query->where(function($q) use ($fromDate) {
+                $q->whereDate('end_date', '>=', $fromDate)
+                  ->orWhereDate('created_at', '>=', $fromDate);
+            });
+        } elseif ($request->filled('date')) {
             $date = $request->input('date');
             $query->where(function($q) use ($date) {
                 $q->where(function($sub) use ($date) {

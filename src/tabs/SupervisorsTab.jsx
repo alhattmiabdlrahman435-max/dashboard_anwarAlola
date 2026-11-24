@@ -22,18 +22,27 @@ const ALL_MODULES = [
   { key: 'control', labelAr: 'الكنترول الرقمي', labelEn: 'Digital Control', actions: ['view', 'update', 'generateSecretCodes'], hasScope: true },
   { key: 'reports', labelAr: 'التقارير', labelEn: 'Reports', actions: ['view', 'export'], hasScope: true },
   { key: 'teacherReports', labelAr: 'بلاغات المعلمين', labelEn: 'Teacher Reports', actions: ['view', 'approve', 'reject', 'delete'], hasScope: true },
+  { key: 'academicYears', labelAr: 'حوكمة الأعوام الدراسية والأرشيف', labelEn: 'Academic Years & Archive', actions: ['view_archived', 'create', 'update', 'set_current', 'close', 'reopen', 'audit', 'compare', 'promote', 'copy_setup'] },
+  { key: 'gradeLocks', labelAr: 'أقفال عمليات الدرجات', labelEn: 'Grade Operation Locks', actions: ['manage'] },
+  { key: 'financialLocks', labelAr: 'الأقفال المالية بالتاريخ', labelEn: 'Financial Date Locks', actions: ['manage'] },
 ];
 
 const ACTION_LABELS = {
   ar: { 
     view: 'عرض', create: 'إضافة', update: 'تعديل', delete: 'حذف', 
     export: 'تصدير', import: 'استيراد', approve: 'اعتماد', reject: 'رفض',
-    generateSecretCodes: 'أرقام سرية', publish: 'نشر واعتماد', collect: 'تحصيل وقبض'
+    generateSecretCodes: 'أرقام سرية', publish: 'نشر واعتماد', collect: 'تحصيل وقبض',
+    view_archived: 'تصفح الأرشيف', set_current: 'تعيين حالي', close: 'إقفال وأرشفة',
+    reopen: 'إعادة فتح (حساس)', audit: 'سجل التدقيق', compare: 'مقارنة الأعوام',
+    promote: 'الترحيل والتراجع', copy_setup: 'نسخ التجهيزات', manage: 'إدارة الأقفال'
   },
   en: { 
     view: 'View', create: 'Create', update: 'Update', delete: 'Delete', 
     export: 'Export', import: 'Import', approve: 'Approve', reject: 'Reject',
-    generateSecretCodes: 'Secret Codes', publish: 'Publish', collect: 'Collect'
+    generateSecretCodes: 'Secret Codes', publish: 'Publish', collect: 'Collect',
+    view_archived: 'View Archive', set_current: 'Set Current', close: 'Close Year',
+    reopen: 'Reopen (Sensitive)', audit: 'Audit Log', compare: 'Compare Years',
+    promote: 'Promote/Rollback', copy_setup: 'Copy Setup', manage: 'Manage Locks'
   },
 };
 
@@ -82,10 +91,10 @@ const MODULE_CATEGORIES = [
   },
   {
     id: 'administration',
-    titleAr: 'الشؤون الإدارية والمالية والرقابة',
-    titleEn: 'Administration, Finance & Control',
+    titleAr: 'الشؤون الإدارية والمالية والرقابة وحوكمة الأعوام',
+    titleEn: 'Administration, Finance, Control & Academic Years',
     icon: '💼',
-    modules: ['finance', 'control', 'reports']
+    modules: ['finance', 'control', 'reports', 'academicYears', 'gradeLocks', 'financialLocks']
   }
 ];
 

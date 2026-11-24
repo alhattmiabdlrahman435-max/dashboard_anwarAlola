@@ -1,12 +1,16 @@
+import { isAcademicYearGuardError, resolveAcademicYearErrorMessage } from '../utils/academicYearErrors';
+
 const API_BASE = ""; // Relative URL since dashboard runs on same host or is proxied
 
 export class ApiError extends Error {
-  constructor(status, message, errors = null, response = null) {
+  constructor(status, message, errors = null, response = null, code = null, data = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.errors = errors;
     this.response = response;
+    this.code = code;
+    this.data = data;
   }
 }
 
@@ -121,7 +125,8 @@ async function request(endpoint, options = {}) {
         window.dispatchEvent(new Event("api-unauthorized"));
       }
 
-      let msg = errorData.message || "";
+      const errorCode = errorData.code || null;
+      let msg = resolveAcademicYearErrorMessage(errorCode, errorData.message || "", "ar");
       if (!msg) {
         if (response.status === 400) {
           msg = "طلب غير صالح. يرجى التحقق من البيانات المرسلة.";
@@ -135,6 +140,8 @@ async function request(endpoint, options = {}) {
           msg = "حدث تعارض في البيانات. قد يكون السجل مضافاً بالفعل.";
         } else if (response.status === 422) {
           msg = "البيانات المدخلة غير صالحة.";
+        } else if (response.status === 423) {
+          msg = "هذا المورد مقفل حالياً ولا يمكن تعديله.";
         } else if (response.status === 429) {
           msg = "طلبات كثيرة جداً. يرجى المحاولة لاحقاً بعد دقيقة.";
         } else if (response.status >= 500) {
@@ -155,7 +162,19 @@ async function request(endpoint, options = {}) {
         }
       }
 
-      throw new ApiError(response.status, msg, errorData.errors, response);
+      // Broadcast Wave 1 academic year / lock protection events globally so users always see clear feedback
+      if (isAcademicYearGuardError(response.status, errorCode) && typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("api-academic-year-guard", {
+          detail: {
+            status: response.status,
+            code: errorCode,
+            message: msg,
+            data: errorData,
+          },
+        }));
+      }
+
+      throw new ApiError(response.status, msg, errorData.errors, response, errorCode, errorData);
     }
 
     return response.json();

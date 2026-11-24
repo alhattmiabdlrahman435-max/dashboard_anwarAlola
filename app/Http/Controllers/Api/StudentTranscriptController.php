@@ -11,13 +11,43 @@ use App\Models\Student;
 use App\Models\StudentEnrollment;
 use App\Models\StudentPriorRecord;
 use App\Models\Subject;
+use App\Services\PermissionService;
 use Illuminate\Http\Request;
 
 class StudentTranscriptController extends Controller
 {
     public function show(Request $request, $studentId)
     {
+        $user = $request->user();
         $student = Student::with('schoolClass')->findOrFail($studentId);
+
+        if (!$user) {
+            return response()->json(['success' => false, 'message' => 'غير مصرح لك بالوصول.'], 403);
+        }
+
+        if (in_array($user->role, ['admin', 'super_admin'], true)) {
+            // Full access
+        } elseif ($user->role === 'parent') {
+            if ((int) $student->parent_id !== (int) $user->id) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'غير مصرح لك باستعراض السجل الأكاديمي لهذا الطالب.',
+                ], 403);
+            }
+        } elseif (in_array($user->role, ['supervisor', 'vice_principal'], true)) {
+            if (!PermissionService::can($user, 'students', 'view') || !PermissionService::isStudentAllowed($user, 'students', $student)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'غير مصرح لك باستعراض السجل الأكاديمي لطالب خارج نطاق صلاحياتك.',
+                ], 403);
+            }
+        } else {
+            return response()->json([
+                'success' => false,
+                'message' => 'غير مصرح لك باستعراض السجل الأكاديمي والمالي للطلاب.',
+            ], 403);
+        }
+
         $filterYearId = $request->query('academic_year_id');
 
         $enrollments = StudentEnrollment::with(['academicYear', 'schoolClass'])

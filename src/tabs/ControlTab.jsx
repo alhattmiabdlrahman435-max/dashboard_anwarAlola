@@ -393,18 +393,20 @@ export default function ControlTab() {
         </div>
       </div>
 
-      <PaginationBar
-        page={page}
-        lastPage={controlPagination?.lastPage || 1}
-        total={controlPagination?.total || 0}
-        from={controlPagination?.from}
-        to={controlPagination?.to}
-        perPage={perPage}
-        onPageChange={setPage}
-        onPerPageChange={setPerPage}
-        loading={settingsLoading}
-        lang={lang}
-      />
+      <div className="no-print">
+        <PaginationBar
+          page={page}
+          lastPage={controlPagination?.lastPage || 1}
+          total={controlPagination?.total || 0}
+          from={controlPagination?.from}
+          to={controlPagination?.to}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={setPerPage}
+          loading={settingsLoading}
+          lang={lang}
+        />
+      </div>
     </div>
   );
 }

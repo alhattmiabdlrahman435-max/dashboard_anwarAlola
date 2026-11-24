@@ -6,7 +6,8 @@ import { useAttendance } from '../contexts/Attendance/useAttendance';
 import { useAllowedClasses } from '../hooks/useAllowedClasses';
 import { usePagination } from '../hooks/usePagination';
 import PaginationBar from '../components/PaginationBar';
-import { X, ArrowUp, ArrowDown, Search } from 'lucide-react';
+import { X, ArrowUp, ArrowDown, Search, Printer } from 'lucide-react';
+import { openHtmlPrintPreview } from '../utils/printPreview';
 
 export default function AbsenceRequestsTab() {
   const {
@@ -190,6 +191,139 @@ export default function AbsenceRequestsTab() {
     setDecisionNote('');
   };
 
+  const handlePrintAbsenceReport = () => {
+    const list = filteredRequests || [];
+    const dateRangeLabel = (filters.from_date && filters.to_date)
+      ? `من ${filters.from_date} إلى ${filters.to_date}`
+      : (filters.from_date ? `من ${filters.from_date}` : (filters.date ? filters.date : 'كافة التواريخ المسجلة'));
+
+    const classLabel = filterClassId && filterClassId !== 'all'
+      ? (() => {
+          const c = (classes || []).find(cls => String(cls.id) === String(filterClassId));
+          return c ? (c.name || `${c.grade} - ${c.section}`) : `فصل (${filterClassId})`;
+        })()
+      : 'جميع الصفوف والشعب';
+
+    const statusLabel = absenceFilter === 'approved' ? 'المقبولة فقط'
+      : absenceFilter === 'rejected' ? 'المرفوضة فقط'
+      : absenceFilter === 'pending' ? 'قيد الانتظار فقط'
+      : 'جميع الحالات';
+
+    const rowsHtml = list.length === 0
+      ? `<tr><td colspan="7" style="text-align:center;padding:16px;font-size:13px;color:#64748b;">لا توجد طلبات غياب مطابقة للمعايير المحددة</td></tr>`
+      : list.map((req, idx) => {
+          const st = (students || []).find(s => String(s.id) === String(req.studentId));
+          const stName = st?.name || req.studentName || '-';
+          const stClass = st ? `${st.grade} - ${st.section}` : (req.grade ? `${req.grade} - ${req.section}` : '-');
+          const reqDate = req.date || req.start_date || '-';
+          const reason = req.reason || req.reason_ar || '-';
+          const statusText = req.status === 'approved' ? 'مقبول' : (req.status === 'rejected' ? 'مرفوض' : 'قيد الانتظار');
+          const statusBg = req.status === 'approved' ? '#dcfce7;color:#15803d' : (req.status === 'rejected' ? '#fee2e2;color:#b91c1c' : '#fef3c7;color:#b45309');
+          const note = req.adminNote || req.admin_note_ar || '-';
+
+          return `
+            <tr>
+              <td style="text-align:center;font-weight:bold;">${idx + 1}</td>
+              <td style="font-weight:bold;text-align:right;">${stName}</td>
+              <td style="text-align:center;">${stClass}</td>
+              <td style="text-align:center;direction:ltr;">${reqDate}</td>
+              <td style="text-align:right;">${reason}</td>
+              <td style="text-align:center;"><span style="display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:bold;background:${statusBg}">${statusText}</span></td>
+              <td style="text-align:right;font-size:11px;">${note}</td>
+            </tr>
+          `;
+        }).join('');
+
+    const html = `
+      <!DOCTYPE html>
+      <html dir="rtl" lang="ar">
+      <head>
+        <meta charset="utf-8">
+        <title>تقرير طلبات الغياب والأعذار المدرسية</title>
+        <style>
+          @page { size: A4 portrait; margin: 12mm 10mm; }
+          body { font-family: 'Segoe UI', Tahoma, Arial, sans-serif; margin: 0; padding: 10px; color: #0f172a; direction: rtl; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+          .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0284c7; padding-bottom: 10px; margin-bottom: 12px; }
+          .header-side { width: 30%; font-size: 11px; line-height: 1.5; font-weight: 600; }
+          .header-center { width: 40%; text-align: center; }
+          .header-center h2 { margin: 0; font-size: 17px; color: #0369a1; font-weight: 800; }
+          .header-center p { margin: 4px 0 0; font-size: 12px; color: #475569; }
+          .meta-box { display: flex; justify-content: space-between; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 12px; font-size: 11.5px; margin-bottom: 12px; }
+          .meta-box div { font-weight: 600; }
+          table { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-bottom: 20px; }
+          th { background: #0369a1; color: #ffffff; padding: 6px 8px; border: 1px solid #0284c7; font-weight: bold; font-size: 11.5px; text-align: center; }
+          td { padding: 5px 8px; border: 1px solid #cbd5e1; font-size: 11px; vertical-align: middle; }
+          tr:nth-child(even) td { background-color: #f8fafc; }
+          .signatures { display: flex; justify-content: space-between; margin-top: 30px; padding: 0 20px; font-size: 12px; font-weight: bold; }
+          .sig-box { text-align: center; width: 25%; }
+          .sig-line { margin-top: 35px; border-top: 1px dotted #94a3b8; }
+        </style>
+      </head>
+      <body>
+        <div class="header">
+          <div class="header-side" style="text-align: right;">
+            <div>الجمهورية اليمنية</div>
+            <div>وزارة التربية والتعليم</div>
+            <div>مدارس أنوار العلى الأهلية النموذجية</div>
+          </div>
+          <div class="header-center">
+            <h2>كشف طلبات الغياب والأعذار المقبولة</h2>
+            <p>تقرير إداري رسمي موجه للإدارة المدرسية وشؤون الطلاب</p>
+          </div>
+          <div class="header-side" style="text-align: left;">
+            <div>تاريخ الطباعة: ${new Date().toLocaleDateString('ar-EG')}</div>
+            <div>الوقت: ${new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })}</div>
+          </div>
+        </div>
+
+        <div class="meta-box">
+          <div>الفترة: <span style="color:#0369a1;">${dateRangeLabel}</span></div>
+          <div>الفصل / الشعبة: <span style="color:#0369a1;">${classLabel}</span></div>
+          <div>الحالة: <span style="color:#0369a1;">${statusLabel}</span></div>
+          <div>إجمالي السجلات: <span style="color:#0369a1;">${list.length}</span></div>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 5%;">م</th>
+              <th style="width: 25%;">اسم الطالب</th>
+              <th style="width: 15%;">الصف والشعبة</th>
+              <th style="width: 12%;">تاريخ الغياب</th>
+              <th style="width: 23%;">سبب الغياب المذكور</th>
+              <th style="width: 10%;">حالة العذر</th>
+              <th style="width: 10%;">ملاحظات الإدارة</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+          </tbody>
+        </table>
+
+        <div class="signatures">
+          <div class="sig-box">
+            <div>المشرف / مسؤول الغياب</div>
+            <div class="sig-line"></div>
+          </div>
+          <div class="sig-box">
+            <div>وكيل شؤون الطلاب</div>
+            <div class="sig-line"></div>
+          </div>
+          <div class="sig-box">
+            <div>مدير المدرسة</div>
+            <div class="sig-line"></div>
+          </div>
+        </div>
+      </body>
+      </html>
+    `;
+
+    openHtmlPrintPreview(html, {
+      title: 'تقرير طلبات الغياب والأعذار المدرسية',
+      landscape: false
+    });
+  };
+
 
   return (
     <div className="section-card">
@@ -223,95 +357,126 @@ export default function AbsenceRequestsTab() {
           <div style={{
             display: 'flex',
             flexDirection: 'column',
-            gap: '12px',
-            padding: '16px',
+            gap: '8px',
+            padding: '10px 14px',
             backgroundColor: 'var(--color-surface)',
-            borderRadius: '16px',
+            borderRadius: '12px',
             border: '1px solid var(--color-border)',
-            marginBottom: '16px'
+            marginBottom: '10px'
           }} className="no-print">
             {/* Row 1: Date Navigation Hub & Class Filter */}
             <div style={{
               display: 'flex',
-              gap: '12px',
+              gap: '8px',
               flexWrap: 'wrap',
               alignItems: 'center',
               justifyContent: 'space-between',
               borderBottom: '1px dashed var(--color-border)',
-              paddingBottom: '12px'
+              paddingBottom: '8px'
             }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--color-text-secondary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  📅 {lang === 'ar' ? 'تاريخ طلبات الغياب:' : 'Absence Date:'}
+                  📅 {lang === 'ar' ? 'فترة طلبات الغياب:' : 'Absence Date Range:'}
                 </span>
 
-                {/* Shift Previous Day */}
-                <button
-                  type="button"
-                  className="chip"
-                  onClick={() => shiftDate(-1)}
-                  title={lang === 'ar' ? 'اليوم السابق' : 'Previous Day'}
-                  style={{ margin: 0, padding: '6px 10px', fontSize: '12px', cursor: 'pointer' }}
-                >
-                   ▶ {lang === 'ar' ? 'السابق' : 'Prev'}
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                  <span style={{ fontSize: '11.5px', color: '#64748b' }}>{lang === 'ar' ? 'من:' : 'From:'}</span>
+                  <input
+                    type="date"
+                    className="text-field"
+                    value={filters.from_date || ''}
+                    onChange={e => setFilters({ ...filters, from_date: e.target.value, date: '' })}
+                    style={{
+                      minHeight: '36px',
+                      fontSize: '12.5px',
+                      padding: '4px 8px',
+                      borderRadius: '8px',
+                      width: '135px',
+                      fontWeight: '600',
+                      backgroundColor: filters.from_date ? 'rgba(30, 80, 142, 0.08)' : 'var(--color-surface-alt)',
+                      borderColor: filters.from_date ? 'var(--color-primary)' : 'var(--color-border)'
+                    }}
+                  />
+                </div>
 
-                {/* Date Input */}
-                <input
-                  type="date"
-                  className="text-field"
-                  value={filterDate}
-                  onChange={e => setFilters({ ...filters, date: e.target.value })}
-                  style={{
-                    minHeight: '38px',
-                    fontSize: '13px',
-                    padding: '4px 10px',
-                    borderRadius: '10px',
-                    width: '145px',
-                    fontWeight: '600',
-                    backgroundColor: filterDate ? 'rgba(30, 80, 142, 0.08)' : 'var(--color-surface-alt)',
-                    borderColor: filterDate ? 'var(--color-primary)' : 'var(--color-border)'
-                  }}
-                />
-
-                {/* Shift Next Day */}
-                <button
-                  type="button"
-                  className="chip"
-                  onClick={() => shiftDate(1)}
-                  title={lang === 'ar' ? 'اليوم التالي' : 'Next Day'}
-                  style={{ margin: 0, padding: '6px 10px', fontSize: '12px', cursor: 'pointer' }}
-                >
-                  {lang === 'ar' ? 'التالي' : 'Next'} ◀
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                  <span style={{ fontSize: '11.5px', color: '#64748b' }}>{lang === 'ar' ? 'إلى:' : 'To:'}</span>
+                  <input
+                    type="date"
+                    className="text-field"
+                    value={filters.to_date || ''}
+                    onChange={e => setFilters({ ...filters, to_date: e.target.value, date: '' })}
+                    style={{
+                      minHeight: '36px',
+                      fontSize: '12.5px',
+                      padding: '4px 8px',
+                      borderRadius: '8px',
+                      width: '135px',
+                      fontWeight: '600',
+                      backgroundColor: filters.to_date ? 'rgba(30, 80, 142, 0.08)' : 'var(--color-surface-alt)',
+                      borderColor: filters.to_date ? 'var(--color-primary)' : 'var(--color-border)'
+                    }}
+                  />
+                </div>
 
                 {/* Quick Date Pills */}
                 <div style={{ display: 'flex', gap: '4px', marginInlineStart: '4px' }}>
                   <button
                     type="button"
-                    className={`chip ${filterDate === getLocalTodayStr() ? 'selected' : ''}`}
-                    onClick={() => setQuickDate('today')}
-                    style={{ margin: 0, padding: '4px 10px', fontSize: '11px', border: 'none' }}
+                    className={`chip ${filters.from_date === getLocalTodayStr() && filters.to_date === getLocalTodayStr() ? 'selected' : ''}`}
+                    onClick={() => {
+                      const t = getLocalTodayStr();
+                      setFilters({ ...filters, from_date: t, to_date: t, date: '' });
+                    }}
+                    style={{ margin: 0, padding: '4px 8px', fontSize: '11px', border: 'none' }}
                   >
                     {lang === 'ar' ? 'اليوم' : 'Today'}
                   </button>
                   <button
                     type="button"
-                    className={`chip ${filterDate === getLocalYesterdayStr() ? 'selected' : ''}`}
-                    onClick={() => setQuickDate('yesterday')}
-                    style={{ margin: 0, padding: '4px 10px', fontSize: '11px', border: 'none' }}
+                    className={`chip ${filters.from_date === getLocalYesterdayStr() && filters.to_date === getLocalYesterdayStr() ? 'selected' : ''}`}
+                    onClick={() => {
+                      const y = getLocalYesterdayStr();
+                      setFilters({ ...filters, from_date: y, to_date: y, date: '' });
+                    }}
+                    style={{ margin: 0, padding: '4px 8px', fontSize: '11px', border: 'none' }}
                   >
                     {lang === 'ar' ? 'أمس' : 'Yesterday'}
                   </button>
                   <button
                     type="button"
-                    className={`chip ${!filterDate ? 'selected' : ''}`}
-                    onClick={() => setQuickDate('all')}
-                    style={{ margin: 0, padding: '4px 10px', fontSize: '11px', border: 'none' }}
+                    className={`chip ${!filters.from_date && !filters.to_date && !filters.date ? 'selected' : ''}`}
+                    onClick={() => setFilters({ ...filters, from_date: '', to_date: '', date: '' })}
+                    style={{ margin: 0, padding: '4px 8px', fontSize: '11px', border: 'none' }}
                   >
                     {lang === 'ar' ? 'الكل' : 'All'}
                   </button>
                 </div>
+
+                {/* Print A4 Report Button */}
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={handlePrintAbsenceReport}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '0 12px',
+                    height: '36px',
+                    borderRadius: '8px',
+                    fontSize: '12.5px',
+                    fontWeight: 700,
+                    marginInlineStart: 'auto',
+                    cursor: 'pointer',
+                    background: '#0284c7',
+                    border: 'none',
+                    color: '#ffffff'
+                  }}
+                >
+                  <Printer size={15} />
+                  <span>{lang === 'ar' ? 'معاينة وطباعة التقرير' : 'Print A4 Report'}</span>
+                </button>
               </div>
 
               {/* Class Filter */}
@@ -407,56 +572,112 @@ export default function AbsenceRequestsTab() {
 
               {filteredRequests.length > 0 ? (
                 <>
-                  <div className="students-table-container">
-                    <table className="students-table">
+                  <div
+                    className="students-table-container"
+                    style={{
+                      width: '100%',
+                      maxWidth: '100%',
+                      overflowX: 'hidden',
+                      borderRadius: '10px',
+                      border: '1px solid var(--color-border)',
+                      boxShadow: 'none',
+                      backgroundColor: 'var(--color-surface)'
+                    }}
+                  >
+                    <table
+                      className="students-table"
+                      style={{
+                        width: '100%',
+                        minWidth: '100%',
+                        tableLayout: 'fixed',
+                        borderCollapse: 'collapse'
+                      }}
+                    >
                       <thead>
-                        <tr>
-                          <th className="sticky-col-name">{t.studentName}</th>
+                        <tr style={{ background: 'var(--color-surface)', borderBottom: '2px solid var(--color-border)' }}>
+                          <th style={{ width: '26%', padding: '7px 10px', fontSize: '11.5px', textAlign: 'right', fontWeight: '800' }}>
+                            {t.studentName}
+                          </th>
                           <th 
                             onClick={toggleDateSort}
-                            style={{ cursor: 'pointer', userSelect: 'none' }}
+                            style={{ width: '15%', padding: '7px 6px', fontSize: '11.5px', cursor: 'pointer', userSelect: 'none', textAlign: 'center', fontWeight: '800' }}
                             title={lang === 'ar' ? 'اضغط للفرز بالتاريخ' : 'Click to sort by date'}
                           >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}>
                               <span>{t.requestedDate}</span>
                               {dateSortOrder === 'desc' ? <ArrowDown size={12} /> : <ArrowUp size={12} />}
                             </div>
                           </th>
-                          <th>{t.absenceReason}</th>
-                          <th>{t.status}</th>
-                          <th className="no-print">{t.actions}</th>
+                          <th style={{ width: '35%', padding: '7px 10px', fontSize: '11.5px', textAlign: 'right', fontWeight: '800' }}>
+                            {t.absenceReason}
+                          </th>
+                          <th style={{ width: '11%', padding: '7px 6px', fontSize: '11.5px', textAlign: 'center', fontWeight: '800' }}>
+                            {t.status}
+                          </th>
+                          <th className="no-print" style={{ width: '13%', padding: '7px 6px', fontSize: '11.5px', textAlign: 'center', fontWeight: '800' }}>
+                            {t.actions}
+                          </th>
                         </tr>
                       </thead>
                       <tbody>
                         {filteredRequests.map((req) => {
                           const student = students.find(s => String(s.id) === String(req.studentId));
+                          const studentClass = student ? `${student.grade} - ${student.section}` : (req.grade ? `${req.grade} - ${req.section}` : '');
                           return (
-                            <tr key={req.id}>
-                              <td className="sticky-col-name">
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                  {renderAvatar(student?.photo || req.studentPhoto, "👨‍🎓")}
-                                  <div>
-                                    <div style={{ fontWeight: 'bold', fontSize: '13px' }}>
+                            <tr
+                              key={req.id}
+                              style={{
+                                height: '42px',
+                                borderBottom: '1px solid var(--color-border)',
+                                transition: 'background-color 0.1s ease'
+                              }}
+                            >
+                              <td style={{ width: '26%', padding: '6px 10px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                                  <div style={{ width: '26px', height: '26px', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                    {renderAvatar(student?.photo || req.studentPhoto, "👨‍🎓")}
+                                  </div>
+                                  <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', lineHeight: 1.25 }}>
+                                    <div style={{ fontWeight: '700', fontSize: '12px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                       {lang === 'ar' ? (student?.name || req.studentName) : (student?.nameEn || req.studentNameEn || req.studentName)}
                                     </div>
-                                    <div style={{ fontSize: '10px', color: 'var(--color-text-secondary)' }}>ID: {req.studentId}</div>
+                                    <div style={{ fontSize: '9.5px', color: 'var(--color-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                      {studentClass ? `${studentClass} | ` : ''}ID: {req.studentId}
+                                    </div>
                                   </div>
                                 </div>
                               </td>
-                              <td style={{ fontFamily: 'var(--font-mono)', fontSize: '12px' }}>{req.date}</td>
-                              <td style={{ fontSize: '13px', fontWeight: '500' }}>{req.reason}</td>
-                              <td>
-                                <span className={`badge-status ${req.status === 'pending' ? 'on-bus' : req.status === 'approved' ? 'checked-in' : 'absent'}`}>
+                              <td style={{ width: '15%', padding: '6px 4px', textAlign: 'center', fontFamily: 'var(--font-mono)', fontSize: '11.5px', whiteSpace: 'nowrap' }}>
+                                {req.date}
+                              </td>
+                              <td
+                                style={{
+                                  width: '35%',
+                                  padding: '6px 10px',
+                                  fontSize: '11.5px',
+                                  fontWeight: '500',
+                                  whiteSpace: 'normal',
+                                  wordBreak: 'break-word',
+                                  lineHeight: 1.35
+                                }}
+                              >
+                                {req.reason}
+                              </td>
+                              <td style={{ width: '11%', padding: '6px 4px', textAlign: 'center' }}>
+                                <span
+                                  className={`badge-status ${req.status === 'pending' ? 'on-bus' : req.status === 'approved' ? 'checked-in' : 'absent'}`}
+                                  style={{ padding: '2px 8px', fontSize: '10.5px', fontWeight: '700', whiteSpace: 'nowrap', display: 'inline-block' }}
+                                >
                                   {req.status === 'pending' ? (lang === 'ar' ? 'قيد الانتظار' : 'Pending') : req.status === 'approved' ? (lang === 'ar' ? 'مقبول' : 'Approved') : (lang === 'ar' ? 'مرفوض' : 'Rejected')}
                                 </span>
                               </td>
-                              <td className="no-print">
+                              <td className="no-print" style={{ width: '13%', padding: '6px 4px', textAlign: 'center' }}>
                                 {req.status === 'pending' ? (
-                                  <div style={{ display: 'flex', gap: '6px' }}>
+                                  <div style={{ display: 'flex', gap: '4px', justifyContent: 'center' }}>
                                     {canAction('absenceRequests', 'approve', req.student?.class_id) && (
                                       <button 
                                         className="btn-filled"
-                                        style={{ background: 'var(--gradient-success)', border: 'none', color: 'white', padding: '2px 8px', fontSize: '11px', borderRadius: '6px' }}
+                                        style={{ background: 'var(--gradient-success)', border: 'none', color: 'white', padding: '3px 8px', fontSize: '11px', borderRadius: '6px', cursor: 'pointer', whiteSpace: 'nowrap' }}
                                         onClick={() => handleActionClick(req, 'approved')}
                                       >
                                         ✓ {t.approveBtn || 'قبول'}
@@ -465,7 +686,7 @@ export default function AbsenceRequestsTab() {
                                     {canAction('absenceRequests', 'reject', req.student?.class_id) && (
                                       <button 
                                         className="btn-filled"
-                                        style={{ background: 'var(--gradient-error)', border: 'none', color: 'white', padding: '2px 8px', fontSize: '11px', borderRadius: '6px' }}
+                                        style={{ background: 'var(--gradient-error)', border: 'none', color: 'white', padding: '3px 8px', fontSize: '11px', borderRadius: '6px', cursor: 'pointer', whiteSpace: 'nowrap' }}
                                         onClick={() => handleActionClick(req, 'rejected')}
                                       >
                                         ✗ {t.rejectBtn || 'رفض'}
@@ -473,7 +694,7 @@ export default function AbsenceRequestsTab() {
                                     )}
                                   </div>
                                 ) : (
-                                  <span style={{ fontSize: '12px', color: 'var(--color-text-secondary)', fontWeight: '600' }}>
+                                  <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontWeight: '600', whiteSpace: 'nowrap' }}>
                                     {req.status === 'approved' ? (
                                       <span style={{ color: 'var(--color-success)' }}>✓ {lang === 'ar' ? 'تمت الموافقة' : 'Approved'}</span>
                                     ) : (

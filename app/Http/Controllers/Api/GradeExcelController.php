@@ -324,7 +324,11 @@ class GradeExcelController extends Controller implements HasMiddleware
         $classNameText = $schoolClass->grade_ar . ' - شعبة ' . $schoolClass->section_ar;
 
         $sheet->setCellValue('A1', 'مدارس أنوار العُلى الأهلية النموذجية');
-        $sheet->setCellValue('A2', "كشف رصد درجات الفصل الدراسي {$termText} - العام الدراسي 2026/2027م");
+        $activeYearModel = \App\Services\AcademicYearService::resolve();
+        $yearPrintLabel = $activeYearModel
+            ? ($activeYearModel->hijri_year ? "{$activeYearModel->hijri_year} ({$activeYearModel->name}م)" : "{$activeYearModel->name}م")
+            : date('Y') . 'م';
+        $sheet->setCellValue('A2', "كشف رصد درجات الفصل الدراسي {$termText} - العام الدراسي {$yearPrintLabel}");
         $sheet->setCellValue('A3', "الصف والشعبة: {$classNameText} | عدد الطلاب: {$students->count()} طالب");
 
         // Calculate total columns needed
@@ -884,6 +888,12 @@ class GradeExcelController extends Controller implements HasMiddleware
             return response()->json(['success' => false, 'message' => 'غير مصرح لك باستيراد درجات لهذه الشعبة.'], 403);
         }
 
+        $yearId = \App\Services\AcademicYearService::resolveId($request);
+        $lockSvc = app(\App\Services\OperationLockService::class);
+        if ($lockResp = $lockSvc->gradeLockResponse($lockSvc->findGradeLock($yearId, $term, 'final', 0, $classId))) {
+            return $lockResp;
+        }
+
         $insertedCount = 0;
         $updatedCount = 0;
         $skippedCount = 0;
@@ -902,9 +912,10 @@ class GradeExcelController extends Controller implements HasMiddleware
                     $workVal = $g['work'] !== null ? (float)$g['work'] : null;
                     $examVal = $g['exam'] !== null ? (float)$g['exam'] : null;
 
-                    // Process Final Exam and Coursework directly in month = 0
+                    // Process Final Exam and Coursework directly in month = 0 (strictly scoped by academic_year_id — AY-01)
                     if ($examVal !== null || $workVal !== null) {
                         $existingTermGrade = Grade::where([
+                            'academic_year_id' => $yearId,
                             'student_id' => $studentId,
                             'subject_id' => $subId,
                             'term' => $term,
@@ -931,6 +942,7 @@ class GradeExcelController extends Controller implements HasMiddleware
 
                             Grade::updateOrCreate(
                                 [
+                                    'academic_year_id' => $yearId,
                                     'student_id' => $studentId,
                                     'subject_id' => $subId,
                                     'term' => $term,
@@ -1525,6 +1537,12 @@ class GradeExcelController extends Controller implements HasMiddleware
             }
         }
 
+        $yearId = \App\Services\AcademicYearService::resolveId($request);
+        $lockSvc = app(\App\Services\OperationLockService::class);
+        if ($lockResp = $lockSvc->gradeLockResponse($lockSvc->findGradeLock($yearId, $term, 'final', 0, $classId))) {
+            return $lockResp;
+        }
+
         $insertedCount = 0;
         $updatedCount = 0;
         $skippedCount = 0;
@@ -1544,9 +1562,10 @@ class GradeExcelController extends Controller implements HasMiddleware
                     $workVal = (isset($g['work']) && $g['work'] !== null && $g['work'] !== '') ? (float)$g['work'] : null;
                     $examVal = (isset($g['exam']) && $g['exam'] !== null && $g['exam'] !== '') ? (float)$g['exam'] : null;
 
-                    // Process Final Exam and Coursework directly in month = 0
+                    // Process Final Exam and Coursework directly in month = 0 (strictly scoped by academic_year_id — AY-01)
                     if ($examVal !== null || $workVal !== null) {
                         $existingTermGrade = Grade::where([
+                            'academic_year_id' => $yearId,
                             'student_id' => $studentId,
                             'subject_id' => (int)$subId,
                             'term' => $term,
@@ -1573,6 +1592,7 @@ class GradeExcelController extends Controller implements HasMiddleware
 
                             Grade::updateOrCreate(
                                 [
+                                    'academic_year_id' => $yearId,
                                     'student_id' => $studentId,
                                     'subject_id' => (int)$subId,
                                     'term' => $term,

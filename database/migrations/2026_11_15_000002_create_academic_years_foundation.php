@@ -122,7 +122,7 @@ return new class extends Migration
 
         // Update grades unique index to include academic_year_id so future years don't collide
         if (Schema::hasTable('grades')) {
-            $indexes = collect(DB::select('SHOW INDEX FROM grades'))->pluck('Key_name')->unique()->all();
+            $indexes = collect(Schema::getIndexes('grades'))->pluck('name')->unique()->all();
             if (in_array('grades_student_id_subject_id_term_month_is_control_unique', $indexes, true)) {
                 Schema::table('grades', function (Blueprint $table) use ($indexes) {
                     if (!in_array('grades_student_id_idx', $indexes, true)) {
@@ -141,7 +141,7 @@ return new class extends Migration
     public function down(): void
     {
         if (Schema::hasTable('grades')) {
-            $indexes = collect(DB::select('SHOW INDEX FROM grades'))->pluck('Key_name')->unique()->all();
+            $indexes = collect(Schema::getIndexes('grades'))->pluck('name')->unique()->all();
             if (in_array('grades_year_student_subject_term_month_control_unique', $indexes, true)) {
                 Schema::table('grades', function (Blueprint $table) {
                     $table->dropUnique('grades_year_student_subject_term_month_control_unique');

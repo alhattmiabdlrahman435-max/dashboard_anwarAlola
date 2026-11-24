@@ -393,10 +393,9 @@ export default function TeachersTab() {
     width: 100%;
     max-width: 210mm;
     margin: 0 auto;
-    padding: 6px;
+    padding: 4px 6px;
     display: flex;
     flex-direction: column;
-    min-height: 275mm;
   }
   .sr-official-header {
     display: grid;
@@ -476,7 +475,7 @@ export default function TeachersTab() {
     border-bottom: 2px solid #1e3a8a;
   }
   table.roster-table tbody td {
-    padding: 6px 10px;
+    padding: 5px 10px;
     border: 1px solid #cbd5e1;
     vertical-align: middle;
   }
@@ -516,11 +515,13 @@ export default function TeachersTab() {
     justify-content: space-between;
     align-items: center;
     border-top: 1px solid #cbd5e1;
-    padding-top: 6px;
+    padding-top: 5px;
     font-size: 9px;
     color: #64748b;
-    margin-top: 16px;
+    margin-top: 8px;
     page-break-inside: avoid;
+    page-break-before: avoid;
+    break-before: avoid;
   }
 </style>
 </head>
@@ -545,7 +546,7 @@ export default function TeachersTab() {
     <div class="sr-title-bar">
       <div class="sr-meta-bar">
         ${useClassFilter ? `<div class="sr-meta-item">الصف والشعبة: <strong>${classLabel}</strong></div>` : ''}
-        <div class="sr-meta-item">العام الدراسي: <strong>1447-1448هـ (2025-2026م)</strong></div>
+        <div class="sr-meta-item">العام الدراسي: <strong>${localStorage.getItem('selected_academic_year_label') || ''}</strong></div>
         <div class="sr-meta-item">إجمالي المعلمين: <strong>${teachersToPrint.length} معلم</strong></div>
         <div class="sr-meta-item">التاريخ: <strong>${todayStr}</strong></div>
       </div>

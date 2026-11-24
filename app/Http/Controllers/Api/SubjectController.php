@@ -107,8 +107,11 @@ class SubjectController extends Controller implements HasMiddleware
             }
         }
 
-        // Delete relations for classes not in the list
-        \App\Models\TeacherSubject::where('subject_id', $subject->id)
+        $yearId = \App\Services\AcademicYearService::resolveId($request);
+
+        // Delete relations for classes not in the list (active academic year ONLY)
+        \App\Models\TeacherSubject::forAcademicYear($yearId)
+            ->where('subject_id', $subject->id)
             ->whereNotIn('class_id', $classIds)
             ->delete();
 
@@ -117,16 +120,19 @@ class SubjectController extends Controller implements HasMiddleware
         $defaultTeacherId = $defaultTeacher ? $defaultTeacher->id : null;
 
         foreach ($classIds as $clsId) {
-            $exists = \App\Models\TeacherSubject::where('class_id', $clsId)
+            $exists = \App\Models\TeacherSubject::forAcademicYear($yearId)
+                ->where('class_id', $clsId)
                 ->where('subject_id', $subject->id)
                 ->exists();
             if (!$exists) {
-                $otherAssign = \App\Models\TeacherSubject::where('subject_id', $subject->id)
+                $otherAssign = \App\Models\TeacherSubject::forAcademicYear($yearId)
+                    ->where('subject_id', $subject->id)
                     ->whereNotNull('teacher_id')
                     ->first();
                 $tId = $otherAssign ? $otherAssign->teacher_id : $defaultTeacherId;
 
                 \App\Models\TeacherSubject::create([
+                    'academic_year_id' => $yearId,
                     'class_id' => $clsId,
                     'subject_id' => $subject->id,
                     'teacher_id' => $tId,

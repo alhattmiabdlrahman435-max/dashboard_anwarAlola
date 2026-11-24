@@ -55,11 +55,27 @@ export function openElementPrintPreview(element, options = {}) {
   const clone = element.cloneNode(true);
   // Remove any .no-print elements from the cloned preview
   clone.querySelectorAll('.no-print').forEach((el) => el.remove());
+  // Convert input values into readable text spans so numeric inputs never clip in preview/print
+  clone.querySelectorAll('input').forEach((inp) => {
+    if (inp.type === 'hidden') return;
+    const span = document.createElement('span');
+    span.textContent = inp.value ?? '';
+    span.style.fontWeight = '700';
+    span.style.display = 'inline-block';
+    span.style.minWidth = '22px';
+    span.style.textAlign = 'center';
+    inp.replaceWith(span);
+  });
+
+  const baseHref = typeof window !== 'undefined' && window.location?.origin
+    ? `<base href="${window.location.origin}/" />`
+    : '';
 
   const fullHtml = `<!DOCTYPE html>
 <html lang="ar" dir="${dir}">
 <head>
   <meta charset="UTF-8" />
+  ${baseHref}
   <title>${title.replace(/</g, '&lt;')}</title>
   ${headStyles}
   <style>
@@ -69,15 +85,37 @@ export function openElementPrintPreview(element, options = {}) {
     }
     html, body {
       margin: 0;
-      padding: 12px;
+      padding: 10px;
       background: #ffffff;
       color: #0f172a;
       direction: ${dir};
       -webkit-print-color-adjust: exact !important;
       print-color-adjust: exact !important;
+      overflow: visible !important;
     }
     .no-print { display: none !important; }
     .cb-screen-hidden { display: block !important; }
+    /* Unwrap internal scroll containers so wide tables never clip columns in preview */
+    .control-grade-table-container,
+    .preview-scroll-wrapper,
+    .table-responsive,
+    .overflow-x-auto {
+      overflow: visible !important;
+      max-width: none !important;
+      width: auto !important;
+      border-radius: 0 !important;
+      box-shadow: none !important;
+    }
+    .control-grade-table,
+    .control-grade-table th,
+    .control-grade-table td {
+      position: static !important;
+      box-shadow: none !important;
+    }
+    .control-grade-table {
+      width: 100% !important;
+      border-collapse: collapse !important;
+    }
     ${options.extraCss || ''}
     @media print {
       body { padding: 0 !important; }

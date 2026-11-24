@@ -7,11 +7,16 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Schema;
 
 /** Deterministic fixtures on a dedicated demo database; never truncates a table or disables FKs. */
 class SchoolReportsDemoSeeder extends Seeder
 {
     private string $passwordHash;
+
+    private ?int $academicYearId = null;
+
+    private array $yearColumnCache = [];
 
     private array $classes = [];
 
@@ -31,6 +36,9 @@ class SchoolReportsDemoSeeder extends Seeder
     {
         SchoolReportsDemoDatabase::assertSafeConnection();
         $this->passwordHash = Hash::make(SchoolReportsDemoDatabase::PASSWORD);
+        $this->academicYearId = Schema::hasTable('academic_years')
+            ? DB::table('academic_years')->where('is_current', true)->value('id')
+            : null;
         DB::transaction(function () {
             $this->seedStructure();
             $this->seedPeople();
@@ -41,8 +49,20 @@ class SchoolReportsDemoSeeder extends Seeder
         $this->command?->info('School reports demo seeded. No current-school data was modified.');
     }
 
+    private function hasAcademicYearColumn(string $table): bool
+    {
+        if (!array_key_exists($table, $this->yearColumnCache)) {
+            $this->yearColumnCache[$table] = Schema::hasColumn($table, 'academic_year_id');
+        }
+
+        return $this->yearColumnCache[$table];
+    }
+
     private function row(string $table, array $key, array $values): int
     {
+        if ($this->academicYearId !== null && !array_key_exists('academic_year_id', $key) && !array_key_exists('academic_year_id', $values) && $this->hasAcademicYearColumn($table)) {
+            $values['academic_year_id'] = $this->academicYearId;
+        }
         DB::table($table)->updateOrInsert($key, $values + ['created_at' => '2026-08-01 08:00:00', 'updated_at' => '2026-08-01 08:00:00']);
 
         return (int) DB::table($table)->where($key)->value('id');
@@ -177,19 +197,27 @@ class SchoolReportsDemoSeeder extends Seeder
                 }
             }
         }
+        $upsertKeys = $this->academicYearId !== null && $this->hasAcademicYearColumn('grades')
+            ? ['academic_year_id', 'student_id', 'subject_id', 'term', 'month', 'is_control']
+            : ['student_id', 'subject_id', 'term', 'month', 'is_control'];
         foreach (array_chunk($grades, 100) as $chunk) {
             DB::table('grades')->upsert($chunk,
-                ['student_id', 'subject_id', 'term', 'month', 'is_control'], ['homework', 'attendance', 'behavior', 'oral', 'written', 'final_exam', 'updated_at']);
+                $upsertKeys, ['homework', 'attendance', 'behavior', 'oral', 'written', 'final_exam', 'updated_at']);
         }
     }
 
     private function grade(int $student, int $subject, int $term, int $month, bool $control, float $ratio, ?float $exam): array
     {
-        return ['student_id' => $student, 'subject_id' => $subject, 'term' => $term, 'month' => $month, 'is_control' => $control,
+        $row = ['student_id' => $student, 'subject_id' => $subject, 'term' => $term, 'month' => $month, 'is_control' => $control,
             'homework' => round(15 * $ratio, 2), 'attendance' => round(15 * $ratio, 2), 'behavior' => round(10 * $ratio, 2),
             'oral' => round(10 * $ratio, 2), 'written' => round(50 * $ratio, 2), 'final_exam' => $exam,
             'created_at' => $term === 1 ? '2026-12-15 08:00:00' : '2027-05-15 08:00:00',
             'updated_at' => $term === 1 ? '2026-12-15 08:00:00' : '2027-05-15 08:00:00'];
+        if ($this->academicYearId !== null && $this->hasAcademicYearColumn('grades')) {
+            $row['academic_year_id'] = $this->academicYearId;
+        }
+
+        return $row;
     }
 
     private function seedAttendance(): void

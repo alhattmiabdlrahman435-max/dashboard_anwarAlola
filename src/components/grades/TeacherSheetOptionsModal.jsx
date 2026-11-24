@@ -121,6 +121,22 @@ const TeacherSheetOptionsModal = memo(function TeacherSheetOptionsModal({
           </div>
         </div>
 
+        <div style={box}>
+          <span style={lbl}>📄 نطاق الصفحات المراد طباعتها (اختياري لكشوفات الشعب)</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <input
+              type="text"
+              style={{ ...inp, width: '240px' }}
+              placeholder="مثال: 1-5 أو 1, 3, 7 (اتركه فارغاً لطباعة الكل)"
+              value={options.pageRange || ''}
+              onChange={(e) => set({ pageRange: e.target.value })}
+            />
+            <small style={{ opacity: 0.75 }}>
+              يسمح بتحديد أرقام صفحات معينة لكشوفات الشعب (مثلاً: 1–10)، أو تركه فارغاً لطباعة كافة كشوفات الشعب المحددة.
+            </small>
+          </div>
+        </div>
+
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
           <button type="button" className="lang-btn" onClick={() => setOptions({ ...DEFAULT_SHEET_OPTIONS })} style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 12px' }}>
             <RotateCcw size={14} /> إعادة الافتراضي

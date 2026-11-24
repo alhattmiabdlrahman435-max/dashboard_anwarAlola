@@ -207,10 +207,11 @@ export default function StudentsProvider({ children }) {
           (log) => log.studentId === student.id && log.type === "absent",
         );
         if (!alreadySent) {
+          const todayDayAr = new Date().toLocaleDateString("ar-SA", { weekday: "long" });
           const smsText =
             lang === "ar"
-              ? `نفيدكم بأن ابنكم ${student.name} غائب عن المدرسة اليوم الأحد. رياض و مدارس انوار العلى الدولية النموذجية.`
-              : `We inform you that your son ${student.nameEn} is absent from school today. Riyadh & Anwar Al-Ola International Model Schools.`;
+              ? `نفيدكم بأن ابنكم ${student.name} غائب عن المدرسة اليوم (${todayDayAr}).`
+              : `We inform you that your son ${student.nameEn} is absent from school today.`;
 
           const newSms = {
             id: Date.now() + student.id,

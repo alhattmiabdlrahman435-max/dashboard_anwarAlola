@@ -1,24 +1,29 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { Printer, X, ZoomIn, ZoomOut, Maximize2 } from 'lucide-react';
+import { Printer, X, ZoomIn, Maximize2, MoreVertical, Minimize2, RotateCcw } from 'lucide-react';
 import { PRINT_PREVIEW_EVENT } from '../utils/printPreview';
 
 /**
  * Global Full-Screen Print Preview Modal
- * - Automatically scales the page to fit any viewport (mobile, split-screen, desktop)
- *   so no part of the sheet is ever clipped or hidden.
- * - Supports double-click (anywhere on the sheet) or toolbar toggle to zoom in/out.
- * - Provides a Print button at the top and preserves crisp unscaled @page printing.
+ * - Slim neutral top bar with compact Print, 3-dots (⋮) overflow menu, and Close.
+ * - Automatically fits BOTH width and height on open so the entire sheet
+ *   (including Total / Coursework columns) is visible without scrollbars.
+ * - Measures inner tables/sheets accurately even if wrapped in scroll containers.
+ * - Preserves crisp unscaled @page printing via iframe.contentWindow.print().
  */
 export default function GlobalPrintPreviewModal() {
   const [payload, setPayload] = useState(null);
-  const [isZoomed, setIsZoomed] = useState(false);
-  const [containerWidth, setContainerWidth] = useState(
-    typeof window !== 'undefined' ? window.innerWidth : 1024
-  );
+  // 'fit-all' (default: full width & height) | 'fit-width' | 'zoom'
+  const [viewMode, setViewMode] = useState('fit-all');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [containerSize, setContainerSize] = useState({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1024,
+    height: typeof window !== 'undefined' ? window.innerHeight - 44 : 720,
+  });
   const [contentSize, setContentSize] = useState({ width: 794, height: 1123 });
 
   const containerRef = useRef(null);
   const iframeRef = useRef(null);
+  const menuRef = useRef(null);
 
   useEffect(() => {
     const onOpen = (e) => {
@@ -26,7 +31,8 @@ export default function GlobalPrintPreviewModal() {
       if (!detail || !detail.html) return;
       const defaultWidth = detail.widthPx || (detail.landscape ? 1122 : 794);
       setContentSize({ width: defaultWidth, height: detail.landscape ? 794 : 1123 });
-      setIsZoomed(false);
+      setViewMode('fit-all');
+      setMenuOpen(false);
       setPayload(detail);
     };
     window.addEventListener(PRINT_PREVIEW_EVENT, onOpen);
@@ -38,22 +44,37 @@ export default function GlobalPrintPreviewModal() {
     const el = containerRef.current;
     if (!el) return;
 
-    const updateWidth = () => {
-      setContainerWidth(el.clientWidth || window.innerWidth);
+    const updateSize = () => {
+      setContainerSize({
+        width: el.clientWidth || window.innerWidth,
+        height: el.clientHeight || Math.max(300, window.innerHeight - 44),
+      });
     };
-    updateWidth();
+    updateSize();
 
     let ro;
     if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(updateWidth);
+      ro = new ResizeObserver(updateSize);
       ro.observe(el);
     }
-    window.addEventListener('resize', updateWidth);
+    window.addEventListener('resize', updateSize);
     return () => {
       ro?.disconnect();
-      window.removeEventListener('resize', updateWidth);
+      window.removeEventListener('resize', updateSize);
     };
   }, [payload]);
+
+  // Close 3-dots menu on outside click
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e) => {
+      if (menuRef.current && !menuRef.current.contains(e.target)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [menuOpen]);
 
   const measureIframeContent = useCallback(() => {
     const iframe = iframeRef.current;
@@ -61,6 +82,26 @@ export default function GlobalPrintPreviewModal() {
     try {
       const doc = iframe.contentDocument || iframe.contentWindow?.document;
       if (!doc || !doc.body) return;
+
+      // Unwrap any scroll container inside iframe so tables report full natural width
+      doc.querySelectorAll('.control-grade-table-container, .preview-scroll-wrapper, .table-responsive').forEach((wrap) => {
+        wrap.style.overflow = 'visible';
+        wrap.style.maxWidth = 'none';
+      });
+
+      // Ensure zero-padding print documents (e.g. ScannerTab) have symmetrical screen margins
+      // inside the preview card without affecting actual @media print output
+      if (!doc.getElementById('anwar-preview-screen-pad')) {
+        const cs = doc.defaultView?.getComputedStyle(doc.body);
+        const padLeft = parseFloat(cs?.paddingLeft || '0') || 0;
+        const padRight = parseFloat(cs?.paddingRight || '0') || 0;
+        if (padLeft < 6 || padRight < 6) {
+          const st = doc.createElement('style');
+          st.id = 'anwar-preview-screen-pad';
+          st.textContent = '@media screen { body { padding: 12px 16px !important; box-sizing: border-box !important; } }';
+          doc.head?.appendChild(st);
+        }
+      }
 
       // Inject double-click zoom toggle inside iframe document
       if (!doc.body.dataset.dblclickBound) {
@@ -72,8 +113,29 @@ export default function GlobalPrintPreviewModal() {
       }
 
       const baseWidth = payload?.widthPx || (payload?.landscape ? 1122 : 794);
-      const measuredW = Math.max(baseWidth, doc.documentElement.scrollWidth || 0, doc.body.scrollWidth || 0);
-      const measuredH = Math.max(600, doc.documentElement.scrollHeight || 0, doc.body.scrollHeight || 0);
+
+      // Measure inner tables & sheet wrappers without adding artificial +24px feedback growth
+      let maxInnerW = 0;
+      let maxInnerH = 0;
+      doc.querySelectorAll('table, .control-grade-table, .sheet-page, .print-page, .notice-page, .notice-frame').forEach((node) => {
+        const w = Math.max(node.scrollWidth || 0, Math.ceil(node.getBoundingClientRect().width || 0));
+        const h = Math.max(node.scrollHeight || 0, Math.ceil(node.getBoundingClientRect().height || 0));
+        if (w > maxInnerW) maxInnerW = w;
+        if (h > maxInnerH) maxInnerH = h;
+      });
+
+      const measuredW = Math.max(
+        baseWidth,
+        doc.documentElement.scrollWidth || 0,
+        doc.body.scrollWidth || 0,
+        maxInnerW
+      );
+      const measuredH = Math.max(
+        400,
+        doc.documentElement.scrollHeight || 0,
+        doc.body.scrollHeight || 0,
+        maxInnerH
+      );
       setContentSize({ width: measuredW, height: measuredH });
     } catch {
       // Ignore cross-frame measurement issues
@@ -81,7 +143,7 @@ export default function GlobalPrintPreviewModal() {
   }, [payload]);
 
   useEffect(() => {
-    const onToggleZoom = () => setIsZoomed((z) => !z);
+    const onToggleZoom = () => setViewMode((m) => (m === 'zoom' ? 'fit-all' : 'zoom'));
     window.addEventListener('app:toggle-print-preview-zoom', onToggleZoom);
     return () => window.removeEventListener('app:toggle-print-preview-zoom', onToggleZoom);
   }, []);
@@ -89,11 +151,14 @@ export default function GlobalPrintPreviewModal() {
   useEffect(() => {
     if (!payload) return;
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') setPayload(null);
+      if (e.key === 'Escape') {
+        if (menuOpen) setMenuOpen(false);
+        else setPayload(null);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [payload]);
+  }, [payload, menuOpen]);
 
   const handlePrint = () => {
     const iframe = iframeRef.current;
@@ -104,15 +169,34 @@ export default function GlobalPrintPreviewModal() {
 
   if (!payload) return null;
 
-  const availableW = Math.max(260, containerWidth - 28);
-  const fitScale = Math.min(1, availableW / Math.max(1, contentSize.width));
-  const activeScale = isZoomed ? Math.max(1.25, fitScale * 1.45) : fitScale;
+  const pad = 16;
+  const availableW = Math.max(260, containerSize.width - pad);
+  const availableH = Math.max(240, containerSize.height - pad);
+
+  const singlePageH = payload.landscape ? 794 : 1123;
+  const isMultiPage = contentSize.height > singlePageH * 1.25;
+  const targetFitH = isMultiPage ? singlePageH : contentSize.height;
+
+  const scaleW = availableW / Math.max(1, contentSize.width);
+  const scaleH = availableH / Math.max(1, targetFitH);
+  const fitAllScale = Math.min(1, scaleW, scaleH);
+  const fitWidthScale = Math.min(1, scaleW);
+
+  let activeScale = fitAllScale;
+  if (viewMode === 'fit-width') {
+    activeScale = fitWidthScale;
+  } else if (viewMode === 'zoom') {
+    activeScale = Math.max(1.15, fitWidthScale * 1.35);
+  }
+
   const scaledWidth = Math.ceil(contentSize.width * activeScale);
   const scaledHeight = Math.ceil(contentSize.height * activeScale);
+  const needsScroll = viewMode !== 'fit-all' || scaledWidth > availableW + 2 || scaledHeight > availableH + 2;
 
   return (
     <div
       className="no-print"
+      data-print-preview-open="true"
       style={{
         position: 'fixed',
         inset: 0,
@@ -125,113 +209,240 @@ export default function GlobalPrintPreviewModal() {
         direction: 'rtl',
       }}
     >
-      {/* Top Toolbar */}
+      {/* Slim Neutral Top Bar (38px) — No thick blue banner */}
       <div
         style={{
           display: 'flex',
-          flexWrap: 'wrap',
           justifyContent: 'space-between',
           alignItems: 'center',
           gap: '8px',
-          padding: '10px 16px',
-          background: 'linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%)',
-          color: '#ffffff',
-          boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
-          zIndex: 10,
+          height: '40px',
+          minHeight: '40px',
+          padding: '0 12px',
+          background: '#f8fafc',
+          color: '#0f172a',
+          borderBottom: '1px solid #cbd5e1',
+          zIndex: 20,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <span style={{ fontWeight: 900, fontSize: '14.5px', color: '#93c5fd' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+          <span
+            style={{
+              fontWeight: 800,
+              fontSize: '13px',
+              color: '#0f172a',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
             {payload.title || 'معاينة قبل الطباعة'}
           </span>
           <span
             style={{
-              fontSize: '11.5px',
-              background: 'rgba(255,255,255,0.14)',
-              padding: '3px 8px',
+              fontSize: '11px',
+              background: '#e2e8f0',
+              color: '#334155',
+              padding: '2px 7px',
               borderRadius: '999px',
               fontWeight: 700,
+              whiteSpace: 'nowrap',
             }}
           >
-            {isZoomed ? `مكبّر (${Math.round(activeScale * 100)}%)` : `ملاءمة للشاشة (${Math.round(activeScale * 100)}%)`}
+            {Math.round(activeScale * 100)}%
           </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+        {/* Left compact controls: Print + 3-dots menu + Close */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
           <button
             type="button"
-            onClick={() => setIsZoomed((z) => !z)}
+            onClick={handlePrint}
             style={{
-              height: '36px',
+              height: '30px',
               padding: '0 12px',
-              borderRadius: '8px',
-              border: '1px solid rgba(255,255,255,0.35)',
-              background: isZoomed ? '#f59e0b' : 'rgba(255,255,255,0.14)',
+              borderRadius: '6px',
+              border: 'none',
+              background: '#15803d',
               color: '#ffffff',
               fontWeight: 800,
               fontSize: '12.5px',
               cursor: 'pointer',
               display: 'inline-flex',
               alignItems: 'center',
-              gap: '6px',
+              gap: '5px',
             }}
           >
-            {isZoomed ? <Maximize2 size={15} /> : <ZoomIn size={15} />}
-            <span>{isZoomed ? 'ملاءمة حجم الشاشة' : 'تكبير الكشف'}</span>
+            <Printer size={14} />
+            <span>طباعة</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handlePrint}
-            style={{
-              height: '36px',
-              padding: '0 16px',
-              borderRadius: '8px',
-              border: 'none',
-              background: 'linear-gradient(135deg, #16a34a 0%, #15803d 100%)',
-              color: '#ffffff',
-              fontWeight: 900,
-              fontSize: '13.5px',
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              boxShadow: '0 4px 10px rgba(22, 163, 74, 0.35)',
-            }}
-          >
-            <Printer size={17} />
-            <span>طباعة الآن</span>
-          </button>
+          {/* 3-Dots Overflow Menu for secondary view options */}
+          <div ref={menuRef} style={{ position: 'relative' }}>
+            <button
+              type="button"
+              onClick={() => setMenuOpen((o) => !o)}
+              title="خيارات المعاينة"
+              aria-label="خيارات المعاينة"
+              style={{
+                height: '30px',
+                width: '30px',
+                borderRadius: '6px',
+                border: '1px solid #cbd5e1',
+                background: menuOpen ? '#e2e8f0' : '#ffffff',
+                color: '#334155',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <MoreVertical size={16} />
+            </button>
+
+            {menuOpen && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: '34px',
+                  left: 0,
+                  minWidth: '195px',
+                  background: '#ffffff',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '8px',
+                  boxShadow: '0 10px 25px rgba(15, 23, 42, 0.16)',
+                  padding: '4px',
+                  zIndex: 50,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '2px',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => { setViewMode('fit-all'); setMenuOpen(false); }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    width: '100%',
+                    padding: '7px 10px',
+                    border: 'none',
+                    borderRadius: '6px',
+                    background: viewMode === 'fit-all' ? '#eff6ff' : 'transparent',
+                    color: viewMode === 'fit-all' ? '#1d4ed8' : '#1e293b',
+                    fontSize: '12.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    textAlign: 'right',
+                  }}
+                >
+                  <Minimize2 size={14} />
+                  <span>ملاءمة كاملة (عرض وارتفاع)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setViewMode('fit-width'); setMenuOpen(false); }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    width: '100%',
+                    padding: '7px 10px',
+                    border: 'none',
+                    borderRadius: '6px',
+                    background: viewMode === 'fit-width' ? '#eff6ff' : 'transparent',
+                    color: viewMode === 'fit-width' ? '#1d4ed8' : '#1e293b',
+                    fontSize: '12.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    textAlign: 'right',
+                  }}
+                >
+                  <Maximize2 size={14} />
+                  <span>ملاءمة عرض الشاشة</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setViewMode('zoom'); setMenuOpen(false); }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    width: '100%',
+                    padding: '7px 10px',
+                    border: 'none',
+                    borderRadius: '6px',
+                    background: viewMode === 'zoom' ? '#eff6ff' : 'transparent',
+                    color: viewMode === 'zoom' ? '#1d4ed8' : '#1e293b',
+                    fontSize: '12.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    textAlign: 'right',
+                  }}
+                >
+                  <ZoomIn size={14} />
+                  <span>تكبير الكشف</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { measureIframeContent(); setViewMode('fit-all'); setMenuOpen(false); }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    width: '100%',
+                    padding: '7px 10px',
+                    border: 'none',
+                    borderRadius: '6px',
+                    background: 'transparent',
+                    color: '#475569',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    textAlign: 'right',
+                  }}
+                >
+                  <RotateCcw size={14} />
+                  <span>إعادة ضبط الملاءمة</span>
+                </button>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
             onClick={() => setPayload(null)}
             title="إغلاق المعاينة"
+            aria-label="إغلاق المعاينة"
             style={{
-              height: '36px',
-              width: '36px',
-              borderRadius: '8px',
-              border: 'none',
-              background: 'rgba(239, 68, 68, 0.85)',
-              color: '#ffffff',
+              height: '30px',
+              width: '30px',
+              borderRadius: '6px',
+              border: '1px solid #fecaca',
+              background: '#fef2f2',
+              color: '#dc2626',
               cursor: 'pointer',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
             }}
           >
-            <X size={18} />
+            <X size={16} />
           </button>
         </div>
       </div>
 
-      {/* Scrollable Auto-Fit Canvas */}
+      {/* Auto-Fit Canvas (Zero scrollbars on default fit-all) */}
       <div
         ref={containerRef}
         style={{
           flex: 1,
-          overflow: 'auto',
-          padding: '14px',
+          overflow: needsScroll ? 'auto' : 'hidden',
+          padding: '8px',
+          display: 'flex',
+          alignItems: needsScroll ? 'flex-start' : 'center',
+          justifyContent: 'center',
           WebkitOverflowScrolling: 'touch',
         }}
       >
@@ -239,12 +450,12 @@ export default function GlobalPrintPreviewModal() {
           style={{
             width: `${scaledWidth}px`,
             height: `${scaledHeight}px`,
-            margin: '0 auto',
             position: 'relative',
             background: '#ffffff',
-            boxShadow: '0 10px 30px rgba(15, 23, 42, 0.18)',
-            borderRadius: '6px',
+            boxShadow: '0 6px 24px rgba(15, 23, 42, 0.14)',
+            borderRadius: '4px',
             overflow: 'hidden',
+            flexShrink: 0,
           }}
         >
           <iframe
@@ -253,7 +464,7 @@ export default function GlobalPrintPreviewModal() {
             srcDoc={payload.html}
             onLoad={() => {
               measureIframeContent();
-              setTimeout(measureIframeContent, 250);
+              setTimeout(measureIframeContent, 180);
             }}
             style={{
               width: `${contentSize.width}px`,

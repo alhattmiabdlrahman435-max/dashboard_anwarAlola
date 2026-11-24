@@ -11,6 +11,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
+use App\Services\AcademicYearService;
 use App\Services\PermissionService;
 
 use App\Http\Requests\ListRequest;
@@ -30,9 +31,10 @@ class ScheduleController extends Controller implements HasMiddleware
     public function index(ListRequest $request)
     {
         $user = $request->user();
+        $yearId = AcademicYearService::resolveId($request);
         $scopedClassIds = PermissionService::getScopedClassIds($user, 'schedule');
 
-        $scheduleQuery = Schedule::query();
+        $scheduleQuery = Schedule::query()->forAcademicYear($yearId);
         $classQuery = SchoolClass::query();
 
         if ($scopedClassIds !== null) {
@@ -77,7 +79,9 @@ class ScheduleController extends Controller implements HasMiddleware
             $perPage = $perPageInput ? (int) $perPageInput : 100;
         }
 
-        $paginator = $classQuery->with(['teacherSubjects.teacher', 'teacherSubjects.subject'])->paginate($perPage);
+        $paginator = $classQuery->with([
+            'teacherSubjects' => fn($q) => $q->forAcademicYear($yearId)->with(['teacher', 'subject']),
+        ])->paginate($perPage);
         $classes = $paginator->getCollection();
 
         // Get only the schedules for the paginated classes
@@ -86,22 +90,19 @@ class ScheduleController extends Controller implements HasMiddleware
                                    ->with(['schoolClass', 'subject'])
                                    ->get();
         
-        // Group by class name
+        // Group by class name using central working days & periods per day (DEC-01)
+        $workingDays = \App\Services\SchoolCalendarService::workingDays();
+        $periodsPerDay = \App\Services\SchoolCalendarService::periodsPerDay();
         $grouped = [];
         $teachersMapping = [];
         
         foreach ($classes as $cls) {
             $className = $cls->grade_ar . ' - ' . $cls->section_ar;
             
-            // Initialize default schedule template (Saturday to Thursday) - 7 blank periods by default
-            $grouped[$className] = [
-                'saturday' => array_fill(0, 7, ''),
-                'sunday' => array_fill(0, 7, ''),
-                'monday' => array_fill(0, 7, ''),
-                'tuesday' => array_fill(0, 7, ''),
-                'wednesday' => array_fill(0, 7, ''),
-                'thursday' => array_fill(0, 7, ''),
-            ];
+            $grouped[$className] = [];
+            foreach ($workingDays as $wd) {
+                $grouped[$className][$wd] = array_fill(0, $periodsPerDay, '');
+            }
 
             // Build teachers mapping for subjects in this class
             $teachersMapping[$className] = [];
@@ -213,8 +214,11 @@ class ScheduleController extends Controller implements HasMiddleware
         $subjectsByAr = $subjectsList->keyBy('name_ar');
         $subjectsByEn = $subjectsList->keyBy('name_en');
 
-        // Preload teacher subject assignments for this class
-        $teacherSubjects = TeacherSubject::where('class_id', $cls->id)
+        $yearId = AcademicYearService::resolveId($request);
+
+        // Preload teacher subject assignments for this class (scoped to active academic year)
+        $teacherSubjects = TeacherSubject::forAcademicYear($yearId)
+            ->where('class_id', $cls->id)
             ->with('teacher')
             ->get()
             ->keyBy('subject_id');
@@ -224,12 +228,16 @@ class ScheduleController extends Controller implements HasMiddleware
 
         if (!empty($teacherIds)) {
             $allSchedules = DB::table('schedules')
-                ->join('teacher_subjects', function($join) {
+                ->join('teacher_subjects', function($join) use ($yearId) {
                     $join->on('schedules.class_id', '=', 'teacher_subjects.class_id')
                          ->on('schedules.subject_id', '=', 'teacher_subjects.subject_id');
+                    if ($yearId) {
+                        $join->where('teacher_subjects.academic_year_id', '=', $yearId);
+                    }
                 })
                 ->join('classes', 'schedules.class_id', '=', 'classes.id')
                 ->join('subjects', 'schedules.subject_id', '=', 'subjects.id')
+                ->when($yearId, fn($q) => $q->where('schedules.academic_year_id', $yearId))
                 ->where('schedules.class_id', '!=', $cls->id)
                 ->whereIn('teacher_subjects.teacher_id', $teacherIds)
                 ->select(
@@ -293,9 +301,9 @@ class ScheduleController extends Controller implements HasMiddleware
         $teacherFcmToSend = [];
         $parentsToNotify = [];
 
-        $response = DB::transaction(function() use ($request, $cls, $className, $dayNamesAr, $periodNamesAr, $subjectsByAr, $subjectsByEn, $teacherSubjects, &$teacherFcmToSend, &$parentsToNotify) {
-            // 1. Get old schedules for comparison
-            $oldSchedules = Schedule::where('class_id', $cls->id)->get();
+        $response = DB::transaction(function() use ($request, $yearId, $cls, $className, $dayNamesAr, $periodNamesAr, $subjectsByAr, $subjectsByEn, $teacherSubjects, &$teacherFcmToSend, &$parentsToNotify) {
+            // 1. Get old schedules for comparison (scoped by academic year)
+            $oldSchedules = Schedule::forAcademicYear($yearId)->where('class_id', $cls->id)->get();
             $oldPeriods = [];
             foreach ($oldSchedules as $sch) {
                 $oldPeriods[strtolower($sch->day_of_week) . '-' . $sch->period] = $sch->subject_id;
@@ -320,13 +328,14 @@ class ScheduleController extends Controller implements HasMiddleware
             ));
             $subjectsById = Subject::whereIn('id', $allSubjectIds)->get()->keyBy('id');
 
-            // 4. Delete old schedules for this class
-            Schedule::where('class_id', $cls->id)->delete();
+            // 4. Delete old schedules for this class in this academic year ONLY
+            Schedule::forAcademicYear($yearId)->where('class_id', $cls->id)->delete();
             
-            // 5. Create new schedules
+            // 5. Create new schedules tagged with active academic year
             foreach ($newPeriods as $key => $subjectId) {
                 list($day, $period) = explode('-', $key);
                 Schedule::create([
+                    'academic_year_id' => $yearId,
                     'class_id' => $cls->id,
                     'subject_id' => $subjectId,
                     'day_of_week' => $day,

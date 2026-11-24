@@ -177,14 +177,18 @@ class ControlBoardController extends Controller implements HasMiddleware
         return response()->json(['success' => true, 'student' => $this->present($student->fresh('schoolClass'))]);
     }
 
-    /** GET /control/board/committees — اللجان مع عدد الطلاب في كل لجنة */
-    public function committees()
+    /** GET /control/board/committees — اللجان مع عدد الطلاب في كل لجنة (معزولة بالعام الدراسي) */
+    public function committees(Request $request)
     {
+        $yearId = \App\Services\AcademicYearService::resolveId($request);
         $counts = Student::whereNotNull('committee_number')
             ->selectRaw('committee_number, count(*) c')->groupBy('committee_number')
             ->pluck('c', 'committee_number');
 
-        $list = DB::table('exam_committees')->orderBy('number')->pluck('number')
+        $list = DB::table('exam_committees')
+            ->when($yearId, fn($q) => $q->where('academic_year_id', $yearId))
+            ->orderBy('number')
+            ->pluck('number')
             ->map(fn($n) => ['number' => (int) $n, 'students_count' => (int) ($counts[$n] ?? 0)])->values();
 
         return response()->json(['success' => true, 'committees' => $list]);
@@ -193,6 +197,7 @@ class ControlBoardController extends Controller implements HasMiddleware
     /** POST /control/board/committees { count } — ترقيم اللجان يدوياً حسب العدد الذي يضعه أعضاء الكنترول */
     public function saveCommittees(Request $request)
     {
+        $yearId = \App\Services\AcademicYearService::resolveId($request);
         $data = $request->validate(['count' => 'required|integer|min:1|max:500']);
         $count = (int) $data['count'];
 
@@ -205,32 +210,48 @@ class ControlBoardController extends Controller implements HasMiddleware
             ], 422);
         }
 
-        DB::transaction(function () use ($count) {
-            DB::table('exam_committees')->where('number', '>', $count)->delete();
-            $existing = DB::table('exam_committees')->pluck('number')->all();
+        DB::transaction(function () use ($count, $yearId) {
+            DB::table('exam_committees')
+                ->when($yearId, fn($q) => $q->where('academic_year_id', $yearId))
+                ->where('number', '>', $count)
+                ->delete();
+            $existing = DB::table('exam_committees')
+                ->when($yearId, fn($q) => $q->where('academic_year_id', $yearId))
+                ->pluck('number')
+                ->all();
             $now = now();
             $rows = [];
             for ($n = 1; $n <= $count; $n++) {
                 if (!in_array($n, $existing)) {
-                    $rows[] = ['number' => $n, 'created_at' => $now, 'updated_at' => $now];
+                    $rows[] = [
+                        'academic_year_id' => $yearId,
+                        'number' => $n,
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ];
                 }
             }
             if ($rows) DB::table('exam_committees')->insert($rows);
         });
 
-        return $this->committees();
+        return $this->committees($request);
     }
 
     /** PUT /control/board/committee-assignments { assignments: [{student_id, committee_number|null}] } — توزيع الطلاب في اللجان */
     public function saveAssignments(Request $request)
     {
+        $yearId = \App\Services\AcademicYearService::resolveId($request);
         $data = $request->validate([
             'assignments'                    => 'required|array',
             'assignments.*.student_id'       => 'required|integer|exists:students,id',
             'assignments.*.committee_number' => 'nullable|integer|min:1',
         ]);
 
-        $valid = DB::table('exam_committees')->pluck('number')->map(fn($n) => (int) $n)->all();
+        $valid = DB::table('exam_committees')
+            ->when($yearId, fn($q) => $q->where('academic_year_id', $yearId))
+            ->pluck('number')
+            ->map(fn($n) => (int) $n)
+            ->all();
         foreach ($data['assignments'] as $a) {
             if ($a['committee_number'] !== null && !in_array((int) $a['committee_number'], $valid, true)) {
                 return response()->json([
