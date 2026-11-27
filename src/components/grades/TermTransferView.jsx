@@ -5,12 +5,12 @@ import { useApp } from '../../context/AppContext';
 import { useStudents } from '../../contexts/Students/useStudents';
 import { useSubjects } from '../../contexts/Subjects/useSubjects';
 import { useClasses } from '../../contexts/Classes/useClasses';
-import { calculateMonthTotal } from '../../utils/gradesHelper';
+import { calculateMonthTotal, getGradeDistribution } from '../../utils/gradesHelper';
 import GradeInput from './GradeInput';
 
-const getEstimate = (total) => {
+const getEstimate = (total, termMax = 50) => {
   if (!total || isNaN(total)) return '-';
-  const pct = (total / 50) * 100;
+  const pct = (total / termMax) * 100;
   if (pct >= 90) return 'ممتاز';
   if (pct >= 80) return 'جيد جداً';
   if (pct >= 65) return 'جيد';
@@ -83,9 +83,14 @@ const TermTransferView = memo(function TermTransferView({ selectedClass, selecte
     ? (lang === 'ar' ? 'نصف العام (الترم الأول)' : 'Midyear (Term 1)')
     : (lang === 'ar' ? 'نهاية العام (الترم الثاني)' : 'Final (Term 2)');
 
+  const dist = useMemo(
+    () => getGradeDistribution(targetClassObj?.grade_ar || targetClassObj?.grade || targetClassObj?.name || selectedClass || ''),
+    [targetClassObj, selectedClass]
+  );
+
   const examLabel = selectedGradeTerm === 'term1'
-    ? (lang === 'ar' ? 'اختبار نصف العام (30)' : 'Midyear Exam (30)')
-    : (lang === 'ar' ? 'اختبار نهاية العام (30)' : 'Final Exam (30)');
+    ? (lang === 'ar' ? `اختبار نصف العام (${dist.finalExamMax})` : `Midyear Exam (${dist.finalExamMax})`)
+    : (lang === 'ar' ? `اختبار نهاية العام (${dist.finalExamMax})` : `Final Exam (${dist.finalExamMax})`);
 
   const executeTransfer = async (allSubjects = false) => {
     if (!targetClassId) return;
@@ -312,7 +317,7 @@ const TermTransferView = memo(function TermTransferView({ selectedClass, selecte
                 {lang === 'ar' ? 'المحصلة المعتمدة / المرحّلة (20)' : 'Transferred (20)'}
               </th>
               <th>{examLabel}</th>
-              <th>{lang === 'ar' ? 'مجموع الترم (50)' : 'Term Total (50)'}</th>
+              <th>{lang === 'ar' ? `مجموع الترم (${dist.termMax})` : `Term Total (${dist.termMax})`}</th>
               <th>{lang === 'ar' ? 'التقدير' : 'Estimate'}</th>
             </tr>
           </thead>
@@ -370,7 +375,7 @@ const TermTransferView = memo(function TermTransferView({ selectedClass, selecte
                     <td>
                       <GradeInput
                         min="0"
-                        max="30"
+                        max={dist.finalExamMax}
                         step="0.5"
                         value={sData.finalExam ?? 0}
                         disabled={!editable}
@@ -388,10 +393,10 @@ const TermTransferView = memo(function TermTransferView({ selectedClass, selecte
                         }
                       />
                     </td>
-                    <td style={{ textAlign: 'center', fontWeight: 800, color: termTotal >= 25 ? '#047857' : '#dc2626' }}>
+                    <td style={{ textAlign: 'center', fontWeight: 800, color: termTotal >= (dist.termMax / 2) ? '#047857' : '#dc2626' }}>
                       {termTotal}
                     </td>
-                    <td style={{ textAlign: 'center', fontWeight: 700 }}>{getEstimate(termTotal)}</td>
+                    <td style={{ textAlign: 'center', fontWeight: 700 }}>{getEstimate(termTotal, dist.termMax)}</td>
                   </tr>
                 );
               })

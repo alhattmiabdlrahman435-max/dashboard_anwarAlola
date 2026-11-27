@@ -3,7 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { useStudents } from '../../contexts/Students/useStudents';
 import { useSubjects } from '../../contexts/Subjects/useSubjects';
 import { useClasses } from '../../contexts/Classes/useClasses';
-import { calculateMonthTotal } from '../../utils/gradesHelper';
+import { calculateMonthTotal, getGradeDistribution } from '../../utils/gradesHelper';
 import GradeInput from './GradeInput';
 
 const DESCRIPTIVE_OPTIONS = ['ممتاز', 'جيد جداً', 'جيد', 'مقبول', 'ضعيف'];
@@ -49,6 +49,10 @@ const SubjectView = memo(function SubjectView() {
   }, [classes, student]);
 
   const isDescriptive = studentClassObj?.subjectConfigs?.[selectedGradeSubject]?.subject_type === 'descriptive';
+  const dist = useMemo(
+    () => getGradeDistribution(studentClassObj?.grade_ar || studentClassObj?.grade || studentClassObj?.name || student?.grade_ar || student?.grade || ''),
+    [studentClassObj, student]
+  );
   const gradesData = getStudentDetailedGrades(selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm);
 
   const m1_total = calculateMonthTotal(gradesData.m1);
@@ -275,12 +279,12 @@ const SubjectView = memo(function SubjectView() {
         {/* Final Exam Grade */}
         <div style={{ padding: 'var(--space-lg)', backgroundColor: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-card)', textAlign: 'center' }}>
           <span style={{ fontSize: '12px', fontWeight: '600', color: 'var(--color-text-secondary)' }}>
-            📝 {t.finalExamLabel}
+            📝 {t.finalExamLabel} ({dist.finalExamMax})
           </span>
           <div style={{ marginTop: '8px', display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
             <GradeInput 
               style={{ width: '100px', fontSize: '20px', height: '46px', textAlign: 'center', fontWeight: 'bold' }} 
-              min="0" max="30"
+              min="0" max={dist.finalExamMax}
               value={gradesData.finalExam}
               onChange={(val) => handleDetailedGradeChange(selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm, 'finalExam', '', val)}
               disabled={!canAction('detailedGrades', 'update')}
@@ -294,7 +298,7 @@ const SubjectView = memo(function SubjectView() {
             🏆 {t.termTotalLabel}
           </span>
           <div style={{ fontSize: '26px', fontWeight: '900', color: 'var(--color-success)', marginTop: '8px' }}>
-            {termTotal} / 50
+            {termTotal} / {dist.termMax}
           </div>
           <span style={{ fontSize: '10px', color: 'var(--color-text-secondary)' }}>
             {lang === 'ar' ? '(المحصلة + درجة النهائي)' : '(Avg + Final Exam score)'}

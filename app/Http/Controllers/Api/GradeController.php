@@ -229,12 +229,20 @@ class GradeController extends Controller implements HasMiddleware
             'beh_grade' => 'nullable|numeric|between:0,10',
             'oral_grade' => 'nullable|numeric|between:0,10',
             'wrt_grade' => 'nullable|numeric|between:0,50',
-            'final_exam' => 'nullable|numeric|between:0,30',
+            'final_exam' => 'nullable|numeric|between:0,80',
             'coursework' => 'nullable|numeric|between:0,20',
             'descriptive_grade' => 'nullable|string|max:100',
         ]);
 
-        $student = Student::findOrFail($request->student_id);
+        $student = Student::with('schoolClass')->findOrFail($request->student_id);
+        $isMinisterial = self::isMinisterialGrade($student->schoolClass?->grade_ar ?? $student->schoolClass?->name ?? '');
+        $finalMax = $isMinisterial ? 80 : 30;
+        if ($request->filled('final_exam') && (float) $request->final_exam > $finalMax) {
+            return response()->json([
+                'success' => false,
+                'message' => "درجة الاختبار النهائي لهذا الصف يجب أن لا تتجاوز {$finalMax}.",
+            ], 422);
+        }
 
         $user = $request->user();
         $scopedClassIds = PermissionService::getScopedClassIds($user, 'detailedGrades');
@@ -293,7 +301,7 @@ class GradeController extends Controller implements HasMiddleware
 
         $items = $request->input('items', []);
         $studentIds = collect($items)->pluck('student_id')->filter()->unique()->values()->all();
-        $studentsMap = Student::whereIn('id', $studentIds)->get()->keyBy('id');
+        $studentsMap = Student::with('schoolClass')->whereIn('id', $studentIds)->get()->keyBy('id');
 
         $subjectIds = collect($items)->pluck('subject_id')->filter()->unique()->values()->all();
         $validSubjectIds = \App\Models\Subject::whereIn('id', $subjectIds)->pluck('id')->flip();
@@ -314,7 +322,7 @@ class GradeController extends Controller implements HasMiddleware
             'beh_grade' => 'nullable|numeric|between:0,10',
             'oral_grade' => 'nullable|numeric|between:0,10',
             'wrt_grade' => 'nullable|numeric|between:0,50',
-            'final_exam' => 'nullable|numeric|between:0,30',
+            'final_exam' => 'nullable|numeric|between:0,80',
             'coursework' => 'nullable|numeric|between:0,20',
             'descriptive_grade' => 'nullable|string|max:100',
         ];
@@ -364,6 +372,22 @@ class GradeController extends Controller implements HasMiddleware
                     'success' => false,
                     'status' => 404,
                     'message' => 'الطالب غير موجود.',
+                ];
+                continue;
+            }
+
+            $isMinisterial = self::isMinisterialGrade($student->schoolClass?->grade_ar ?? $student->schoolClass?->name ?? '');
+            $finalMax = $isMinisterial ? 80 : 30;
+            if (isset($item['final_exam']) && $item['final_exam'] !== '' && $item['final_exam'] !== null && (float) $item['final_exam'] > $finalMax) {
+                $failedCount++;
+                $results[] = [
+                    'index' => $idx,
+                    'student_id' => $sId,
+                    'term' => $termRaw,
+                    'month' => $monthRaw,
+                    'success' => false,
+                    'status' => 422,
+                    'message' => "درجة الاختبار النهائي لهذا الصف يجب أن لا تتجاوز {$finalMax}.",
                 ];
                 continue;
             }

@@ -105,8 +105,8 @@ function buildNoticeCardHtml(record, ctx) {
         </tr>`
       : `<tr>
           <th style="text-align:right;width:40%">المادة</th>
-          <th>المجموع (100)</th>
           <th>المحصلة (20)</th>
+          <th>المجموع (100)</th>
           <th>التقدير</th>
         </tr>`
     : `<tr>
@@ -141,8 +141,8 @@ function buildNoticeCardHtml(record, ctx) {
         }
         return `<tr style="background:${bg}">
           <td style="text-align:right;font-weight:700;color:#0f172a">${escapeHtml(r.subject)}</td>
-          <td style="font-weight:800;color:#062A5A">${r.recorded ? r.total : '-'}</td>
           <td style="font-weight:700;color:#1e40af">${r.recorded ? r.coursework : '-'}</td>
+          <td style="font-weight:800;color:#062A5A">${r.recorded ? r.total : '-'}</td>
           <td style="font-weight:700;color:${estColor}">${r.recorded ? escapeHtml(r.estimate) : 'غير مرصود'}</td>
         </tr>`;
       }
@@ -2052,8 +2052,8 @@ export default function StudentResultsBatchModal({
                           ) : (
                             <tr style={{ background: '#062A5A', color: '#ffffff' }}>
                               <th style={{ border: '1px solid #062A5A', padding: '8px 6px', textAlign: 'right', width: '40%', color: '#ffffff' }}>المادة</th>
-                              <th style={{ border: '1px solid #062A5A', padding: '8px 6px', color: '#ffffff' }}>المجموع (100)</th>
                               <th style={{ border: '1px solid #062A5A', padding: '8px 6px', color: '#ffffff' }}>المحصلة (20)</th>
+                              <th style={{ border: '1px solid #062A5A', padding: '8px 6px', color: '#ffffff' }}>المجموع (100)</th>
                               <th style={{ border: '1px solid #062A5A', padding: '8px 6px', color: '#ffffff' }}>التقدير</th>
                             </tr>
                           )
@@ -2085,8 +2085,8 @@ export default function StudentResultsBatchModal({
                                 </>
                               ) : (
                                 <>
-                                  <td style={{ border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center', fontWeight: 800, color: '#062A5A' }}>{r.recorded ? r.total : '-'}</td>
                                   <td style={{ border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center', fontWeight: 700, color: '#1e40af' }}>{r.recorded ? r.coursework : '-'}</td>
+                                  <td style={{ border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center', fontWeight: 800, color: '#062A5A' }}>{r.recorded ? r.total : '-'}</td>
                                   <td style={{ border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center', fontWeight: 700, color: getGradeEstimateColor(r.pct) }}>{r.recorded ? r.estimate : 'غير مرصود'}</td>
                                 </>
                               )
