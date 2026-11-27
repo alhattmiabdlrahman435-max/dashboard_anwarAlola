@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import { Award, Printer, Send, ArrowUpDown } from 'lucide-react';
+import { Award, Printer, Send, ArrowUpDown, Search, CheckCircle2, UserCheck, UserX } from 'lucide-react';
 import { api } from '../../services/api';
 import { useApp } from '../../context/AppContext';
 import { useStudents } from '../../contexts/Students/useStudents';
@@ -40,6 +40,13 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
   const [passingPct, setPassingPct] = useState(50);
   const [sortByRank, setSortByRank] = useState(true);
   const [isSending, setIsSending] = useState(false);
+  const [selectedStudentIds, setSelectedStudentIds] = useState(() => new Set());
+  const [studentSearchQuery, setStudentSearchQuery] = useState('');
+
+  useEffect(() => {
+    setSelectedStudentIds(new Set());
+    setStudentSearchQuery('');
+  }, [selectedClass, scope]);
 
   const targetClassObj = useMemo(() => {
     if (!selectedClass) return null;
@@ -111,18 +118,52 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
     [classSubjects]
   );
 
+  const subjectConfigs = useMemo(() => targetClassObj?.subjectConfigs || {}, [targetClassObj]);
+
+  const basicSubjectNames = useMemo(
+    () => subjectNames.filter((subName) => subjectConfigs[subName]?.subject_type !== 'descriptive'),
+    [subjectNames, subjectConfigs]
+  );
+
+  const visibleSubjectNames = useMemo(
+    () => subjectNames.filter((subName) => {
+      const cfg = subjectConfigs[subName];
+      return cfg?.subject_type !== 'descriptive' || cfg?.show_in_grade_sheet !== false;
+    }),
+    [subjectNames, subjectConfigs]
+  );
+
   const dist = useMemo(() => getGradeDistribution(selectedClass), [selectedClass]);
   const maxPerSubject = scope === 'yearly'
     ? (dist.isMinisterial ? 200 : 100)
     : dist.termMax;
-  const maxTotal = Math.max(1, subjectNames.length) * maxPerSubject;
+  const maxTotal = Math.max(1, basicSubjectNames.length) * maxPerSubject;
 
   const computedRows = useMemo(() => {
     const rows = classStudents.map((st) => {
       const subjectScores = {};
       let total = 0;
+      let rawTotal = 0;
+      let hasIncompleteBasic = false;
+      let scoredSubjectsCount = 0;
 
-      subjectNames.forEach((subName) => {
+      visibleSubjectNames.forEach((subName) => {
+        const isDescriptive = subjectConfigs[subName]?.subject_type === 'descriptive';
+        if (isDescriptive) {
+          const termKey = scope === 'term2' ? 'term2' : 'term1';
+          const sData = getStudentDetailedGrades?.(st.id, subName, termKey) || {};
+          subjectScores[subName] = sData.descriptiveGrade || '-';
+          return;
+        }
+
+        const t1Data = getStudentDetailedGrades?.(st.id, subName, 'term1') || {};
+        const t2Data = getStudentDetailedGrades?.(st.id, subName, 'term2') || {};
+        const isSubComplete = scope === 'term1'
+          ? Boolean(t1Data.final_recorded)
+          : scope === 'term2'
+            ? Boolean(t2Data.final_recorded)
+            : (Boolean(t1Data.final_recorded) && Boolean(t2Data.final_recorded));
+
         let val;
         if (scope === 'term1') {
           val = getSubjectPeriodGrade(st.id, subName, 'term1', 'termTotal', getStudentDetailedGrades);
@@ -131,44 +172,87 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
         } else {
           val = getSubjectPeriodGrade(st.id, subName, 'term1', 'yearlyTotal', getStudentDetailedGrades);
         }
-        const roundedVal = roundGrade(val);
-        subjectScores[subName] = roundedVal;
-        total += roundedVal;
+
+        if (val !== null && val !== undefined && val !== '' && !isNaN(Number(val))) {
+          const roundedVal = roundGrade(val);
+          subjectScores[subName] = roundedVal;
+          rawTotal += roundedVal;
+          scoredSubjectsCount++;
+          if (isSubComplete) {
+            total += roundedVal;
+          } else {
+            hasIncompleteBasic = true;
+          }
+        } else {
+          hasIncompleteBasic = true;
+          subjectScores[subName] = '-';
+        }
       });
 
       total = roundGrade(total);
-      const pct = maxTotal > 0 ? roundOneDecimal(Math.min(100, (total / maxTotal) * 100)) : 0;
+      rawTotal = roundGrade(rawTotal);
+      const isComplete = !hasIncompleteBasic && scoredSubjectsCount === basicSubjectNames.length && basicSubjectNames.length > 0;
+      const displayTotal = isComplete ? total : (rawTotal > 0 ? rawTotal : null);
+      const pct = maxTotal > 0 && displayTotal !== null
+        ? roundOneDecimal(Math.min(100, (displayTotal / maxTotal) * 100))
+        : null;
 
       return {
         student: st,
         name: lang === 'ar' ? (st.name || st.name_ar) : (st.nameEn || st.name),
         subjectScores,
-        total,
+        isComplete,
+        rawTotal,
+        total: displayTotal,
         percentage: pct,
-        percentageText: formatOneDecimal(pct),
-        estimate: getGradeEstimate(pct),
-        passed: pct >= passingPct,
+        percentageText: pct !== null ? formatOneDecimal(pct) : '-',
+        estimate: isComplete ? getGradeEstimate(pct) : (rawTotal > 0 ? `${getGradeEstimate(pct)} (رصد جزئي)` : 'غير مرصود'),
+        passed: isComplete ? pct >= passingPct : null,
       };
     });
 
-    // Dense Ranking (1, 2, 2, 3) descending by total, tie-broken alphabetically
-    const ranked = assignDenseRanks(rows, (r) => r.total, (r) => r.name);
+    // Dense Ranking only for complete basic-subject results or rows with positive score
+    const scoredRows = rows.filter((r) => r.isComplete || r.rawTotal > 0);
+    const ranked = assignDenseRanks(scoredRows, (r) => r.total ?? r.rawTotal, (r) => r.name);
+    const rankMap = new Map(ranked.map((r) => [r.student.id, r.rank]));
+    const withRanks = rows.map((r) => ({
+      ...r,
+      rank: rankMap.get(r.student.id) || null,
+    }));
 
-    if (sortByRank) return ranked;
-    return [...ranked].sort((a, b) => compareArabicNames(a.name, b.name));
-  }, [classStudents, subjectNames, scope, maxTotal, passingPct, sortByRank, getStudentDetailedGrades, lang]);
+    if (sortByRank) {
+      return [...withRanks].sort((a, b) => {
+        if (a.isComplete && !b.isComplete) return -1;
+        if (!a.isComplete && b.isComplete) return 1;
+        if (a.rank !== null && b.rank !== null && a.rank !== b.rank) {
+          return a.rank - b.rank;
+        }
+        if (a.rank !== null && b.rank === null) return -1;
+        if (a.rank === null && b.rank !== null) return 1;
+        const bScore = b.total ?? b.rawTotal ?? -1;
+        const aScore = a.total ?? a.rawTotal ?? -1;
+        if (bScore !== aScore) {
+          return bScore - aScore;
+        }
+        return compareArabicNames(a.name, b.name);
+      });
+    }
+    return [...withRanks].sort((a, b) => compareArabicNames(a.name, b.name));
+  }, [classStudents, visibleSubjectNames, basicSubjectNames, subjectConfigs, scope, maxTotal, passingPct, sortByRank, getStudentDetailedGrades, lang]);
 
   const topThree = useMemo(() => {
-    return [...computedRows].sort((a, b) => a.rank - b.rank).slice(0, 3);
+    return computedRows.filter((r) => r.isComplete && r.rank !== null).sort((a, b) => a.rank - b.rank).slice(0, 3);
   }, [computedRows]);
 
   const stats = useMemo(() => {
-    const count = computedRows.length;
-    const passedCount = computedRows.filter((r) => r.passed).length;
-    const failedCount = count - passedCount;
-    const passRate = count > 0 ? Math.round((passedCount / count) * 100) : 0;
-    return { count, passedCount, failedCount, passRate };
-  }, [computedRows]);
+    const completeRows = computedRows.filter((r) => r.isComplete);
+    const count = classStudents.length;
+    const passedCount = completeRows.filter((r) => r.passed).length;
+    const failedCount = completeRows.filter((r) => r.passed === false).length;
+    const incompleteCount = computedRows.length - completeRows.length;
+    const passRate = count > 0 && completeRows.length > 0 ? Math.round((passedCount / completeRows.length) * 100) : 0;
+    return { count, completeCount: completeRows.length, incompleteCount, passedCount, failedCount, passRate };
+  }, [computedRows, classStudents.length]);
 
   const scopeLabel = scope === 'term1'
     ? (lang === 'ar' ? 'نصف العام (الترم الأول)' : 'Term 1')
@@ -176,13 +260,40 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
       ? (lang === 'ar' ? 'الترم الثاني' : 'Term 2')
       : (lang === 'ar' ? 'نهاية العام الدراسي' : 'Yearly Final');
 
+  const displayedRows = useMemo(() => {
+    if (!studentSearchQuery.trim()) return computedRows;
+    const q = studentSearchQuery.trim().toLowerCase();
+    return computedRows.filter((r) => (r.name || '').toLowerCase().includes(q));
+  }, [computedRows, studentSearchQuery]);
+
+  const toggleSelectStudent = (id) => {
+    setSelectedStudentIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const selectAllStudents = () => {
+    setSelectedStudentIds(new Set(computedRows.map((r) => r.student.id)));
+  };
+
+  const clearSelection = () => {
+    setSelectedStudentIds(new Set());
+  };
+
   const handleSendToParents = () => {
-    if (!targetClassId) return;
+    if (!targetClassId || computedRows.length === 0) return;
+    const targetedIds = selectedStudentIds.size > 0 ? Array.from(selectedStudentIds) : null;
+    const targetCount = targetedIds ? targetedIds.length : computedRows.length;
+    const targetDesc = targetedIds ? `لـ ${targetCount} طالب محدد` : `لجميع طلاب الفصل (${targetCount} طالب)`;
+
     triggerConfirm?.({
       title: lang === 'ar' ? 'إرسال النتائج لأولياء الأمور' : 'Send Results to Parents',
       message: lang === 'ar'
-        ? `هل تريد إرسال إشعارات نتائج (${scopeLabel}) لـ ${stats.count} طالب في (${selectedClass}) إلى حسابات أولياء أمورهم؟`
-        : `Send ${scopeLabel} results notifications for ${stats.count} students in ${selectedClass}?`,
+        ? `هل تريد تأكيد إرسال إشعارات نتائج (${scopeLabel}) ${targetDesc} في (${selectedClass}) إلى حسابات أولياء أمورهم؟`
+        : `Send ${scopeLabel} results notifications to ${targetDesc} in ${selectedClass}?`,
       type: 'info',
       onConfirm: async () => {
         setIsSending(true);
@@ -191,6 +302,8 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
             class_id: Number(targetClassId),
             scope,
             passing_score: passingPct,
+            student_ids: targetedIds || undefined,
+            suspend_incomplete: false,
           });
           setToastMessage?.(res?.message || (lang === 'ar' ? 'تم إرسال النتائج بنجاح' : 'Results sent'));
         } catch (err) {
@@ -243,15 +356,107 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
             />
           </label>
 
-          <button
-            type="button"
-            onClick={() => setSortByRank((v) => !v)}
-            className="lang-btn"
-            style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
-          >
-            <ArrowUpDown size={14} />
-            <span>{sortByRank ? (lang === 'ar' ? 'الترتيب: الأوائل أولاً' : 'Sort: Rank') : (lang === 'ar' ? 'الترتيب: أبجدي' : 'Sort: Name')}</span>
-          </button>
+          {/* Segmented Sort Control: الأوائل أولاً vs أبجدي */}
+          <div style={{ display: 'inline-flex', borderRadius: '8px', border: '1.5px solid #062A5A', overflow: 'hidden' }}>
+            <button
+              type="button"
+              onClick={() => setSortByRank(true)}
+              style={{
+                padding: '6px 12px',
+                background: sortByRank ? '#062A5A' : '#ffffff',
+                color: sortByRank ? '#ffffff' : '#062A5A',
+                fontWeight: 800,
+                fontSize: '12px',
+                border: 'none',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                transition: 'all 0.15s ease',
+              }}
+              title="عرض الطلاب الأوائل وأصحاب أعلى المجاميع أولاً"
+            >
+              🏆 {lang === 'ar' ? 'الأوائل أولاً' : 'Top Ranks'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSortByRank(false)}
+              style={{
+                padding: '6px 12px',
+                background: !sortByRank ? '#062A5A' : '#ffffff',
+                color: !sortByRank ? '#ffffff' : '#062A5A',
+                fontWeight: 800,
+                fontSize: '12px',
+                border: 'none',
+                borderRight: '1px solid #062A5A',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                transition: 'all 0.15s ease',
+              }}
+              title="عرض الطلاب بالترتيب الأبجدي الصارم (أ - ي)"
+            >
+              🔤 {lang === 'ar' ? 'أبجدي (أ - ي)' : 'Alphabetical'}
+            </button>
+          </div>
+
+          {/* Student Search Box */}
+          <div style={{ position: 'relative', width: '190px' }}>
+            <input
+              type="text"
+              value={studentSearchQuery}
+              onChange={(e) => setStudentSearchQuery(e.target.value)}
+              placeholder={lang === 'ar' ? 'بحث بالاسم لتحديد طلاب...' : 'Search student...'}
+              style={{
+                width: '100%',
+                padding: '5px 26px 5px 8px',
+                borderRadius: '8px',
+                border: '1px solid rgba(148,163,184,0.5)',
+                fontSize: '12px',
+                background: '#ffffff',
+              }}
+            />
+            <Search size={13} style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
+          </div>
+
+          {/* Quick Select / Deselect Buttons */}
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+            <button
+              type="button"
+              onClick={selectAllStudents}
+              style={{
+                padding: '5px 9px',
+                borderRadius: '7px',
+                border: '1px solid #059669',
+                background: '#ecfdf5',
+                color: '#047857',
+                fontWeight: 700,
+                fontSize: '11px',
+                cursor: 'pointer',
+              }}
+            >
+              ✓ {lang === 'ar' ? `تحديد الكل (${computedRows.length})` : 'Select All'}
+            </button>
+            {selectedStudentIds.size > 0 && (
+              <button
+                type="button"
+                onClick={clearSelection}
+                style={{
+                  padding: '5px 9px',
+                  borderRadius: '7px',
+                  border: '1px solid #dc2626',
+                  background: '#fef2f2',
+                  color: '#b91c1c',
+                  fontWeight: 700,
+                  fontSize: '11px',
+                  cursor: 'pointer',
+                }}
+              >
+                ✕ {lang === 'ar' ? `إلغاء (${selectedStudentIds.size})` : 'Clear'}
+              </button>
+            )}
+          </div>
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
@@ -268,13 +473,27 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
           )}
           <button
             type="button"
-            disabled={isSending || !targetClassId || stats.count === 0}
+            disabled={isSending || !targetClassId || computedRows.length === 0}
             onClick={handleSendToParents}
             className="btn-primary-glass"
-            style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 14px' }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '8px 14px',
+              background: selectedStudentIds.size > 0 ? '#059669' : undefined,
+              color: selectedStudentIds.size > 0 ? '#ffffff' : undefined,
+              fontWeight: 800,
+            }}
           >
             <Send size={15} />
-            <span>{isSending ? (lang === 'ar' ? 'جارٍ الإرسال...' : 'Sending...') : (lang === 'ar' ? 'إرسال النتائج لأولياء الأمور' : 'Send to Parents')}</span>
+            <span>
+              {isSending
+                ? (lang === 'ar' ? 'جارٍ الإرسال...' : 'Sending...')
+                : selectedStudentIds.size > 0
+                  ? (lang === 'ar' ? `إرسال النتائج لـ (${selectedStudentIds.size}) طلاب محددين` : `Send to (${selectedStudentIds.size}) Selected`)
+                  : (lang === 'ar' ? `إرسال النتائج لجميع الطلاب (${computedRows.length})` : `Send to All (${computedRows.length})`)}
+            </span>
           </button>
         </div>
       </div>
@@ -315,15 +534,28 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
         <table className="control-grade-table">
           <thead>
             <tr>
+              <th style={{ width: '42px', textAlign: 'center' }}>
+                <input
+                  type="checkbox"
+                  checked={computedRows.length > 0 && selectedStudentIds.size === computedRows.length}
+                  onChange={() => {
+                    if (selectedStudentIds.size === computedRows.length) clearSelection();
+                    else selectAllStudents();
+                  }}
+                  title={lang === 'ar' ? 'تحديد / إلغاء تحديد كافة الطلاب للإرسال' : 'Select / Deselect all for sending'}
+                  style={{ cursor: 'pointer', width: '15px', height: '15px', accentColor: '#059669' }}
+                />
+              </th>
               <th style={{ minWidth: '85px' }}>{lang === 'ar' ? 'الترتيب' : 'Rank'}</th>
               <th>{lang === 'ar' ? 'رقم الجلوس' : 'Seat No.'}</th>
               <th>{lang === 'ar' ? 'الرقم السري' : 'Secret No.'}</th>
               <th className="sticky-col-name" style={{ textAlign: 'right', minWidth: '200px' }}>
                 {lang === 'ar' ? 'اسم الطالب' : 'Student Name'}
               </th>
-              {subjectNames.map((sub) => (
-                <th key={sub}>{sub} ({maxPerSubject})</th>
-              ))}
+              {visibleSubjectNames.map((sub) => {
+                const isDesc = subjectConfigs[sub]?.subject_type === 'descriptive';
+                return <th key={sub}>{sub} {isDesc ? '(تقديرية)' : `(${maxPerSubject})`}</th>;
+              })}
               <th>{lang === 'ar' ? `المجموع (${maxTotal})` : `Total (${maxTotal})`}</th>
               <th>{lang === 'ar' ? 'النسبة %' : '%'}</th>
               <th>{lang === 'ar' ? 'التقدير' : 'Estimate'}</th>
@@ -331,44 +563,57 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
             </tr>
           </thead>
           <tbody>
-            {computedRows.length === 0 ? (
+            {displayedRows.length === 0 ? (
               <tr>
-                <td colSpan={subjectNames.length + 8} style={{ textAlign: 'center', padding: '24px', opacity: 0.7 }}>
-                  {lang === 'ar' ? 'لا يوجد طلاب في هذا الصف.' : 'No students in this class.'}
+                <td colSpan={visibleSubjectNames.length + 9} style={{ textAlign: 'center', padding: '24px', opacity: 0.7 }}>
+                  {lang === 'ar' ? 'لا يوجد طلاب مطابقون في هذا الصف.' : 'No matching students.'}
                 </td>
               </tr>
             ) : (
-              computedRows.map((row) => (
-                <tr key={row.student.id}>
-                  <td style={{ textAlign: 'center', fontWeight: 800 }}>{getRankLabel(row.rank)}</td>
-                  <td style={{ textAlign: 'center' }}>{controlNums[String(row.student.id)]?.seat ?? ''}</td>
-                  <td style={{ textAlign: 'center' }}>{controlNums[String(row.student.id)]?.secret ?? ''}</td>
-                  <td className="sticky-col-name" style={{ textAlign: 'right', fontWeight: 700 }}>{row.name}</td>
-                  {subjectNames.map((sub) => (
-                    <td key={sub} style={{ textAlign: 'center' }}>{row.subjectScores[sub] ?? 0}</td>
-                  ))}
-                  <td style={{ textAlign: 'center', fontWeight: 800 }}>{row.total}</td>
-                  <td style={{ textAlign: 'center', fontWeight: 800, color: row.passed ? '#047857' : '#dc2626' }}>
-                    {row.percentageText}%
-                  </td>
-                  <td style={{ textAlign: 'center', fontWeight: 700 }}>{row.estimate}</td>
-                  <td style={{ textAlign: 'center' }}>
-                    <span
-                      style={{
-                        padding: '2px 10px',
-                        borderRadius: '999px',
-                        fontSize: '12px',
+              displayedRows.map((row) => {
+                const isSelected = selectedStudentIds.has(row.student.id);
+                return (
+                  <tr key={row.student.id} style={{ background: isSelected ? 'rgba(5, 150, 105, 0.08)' : undefined }}>
+                    <td style={{ textAlign: 'center' }}>
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelectStudent(row.student.id)}
+                        style={{ cursor: 'pointer', width: '15px', height: '15px', accentColor: '#059669' }}
+                      />
+                    </td>
+                    <td style={{ textAlign: 'center', fontWeight: 800 }}>{row.rank !== null ? getRankLabel(row.rank) : '-'}</td>
+                    <td style={{ textAlign: 'center' }}>{controlNums[String(row.student.id)]?.seat ?? ''}</td>
+                    <td style={{ textAlign: 'center' }}>{controlNums[String(row.student.id)]?.secret ?? ''}</td>
+                    <td className="sticky-col-name" style={{ textAlign: 'right', fontWeight: 700 }}>{row.name}</td>
+                    {visibleSubjectNames.map((sub) => (
+                      <td key={sub} style={{ textAlign: 'center' }}>{row.subjectScores[sub] ?? '-'}</td>
+                    ))}
+                    <td style={{ textAlign: 'center', fontWeight: 800 }}>{row.total !== null ? row.total : '-'}</td>
+                    <td style={{ textAlign: 'center', fontWeight: 800, color: row.passed === null ? '#b45309' : (row.passed ? '#047857' : '#dc2626') }}>
+                      {row.percentage !== null ? `${row.percentageText}%` : '-'}
+                    </td>
+                    <td style={{ textAlign: 'center', fontWeight: 700 }}>{row.estimate}</td>
+                    <td style={{ textAlign: 'center' }}>
+                      <span
+                        style={{
+                          padding: '2px 10px',
+                          borderRadius: '999px',
+                          fontSize: '12px',
                         fontWeight: 700,
-                        backgroundColor: row.passed ? 'rgba(16,185,129,0.14)' : 'rgba(239,68,68,0.14)',
-                        color: row.passed ? '#047857' : '#dc2626',
+                        backgroundColor: row.passed === null ? 'rgba(245,158,11,0.16)' : (row.passed ? 'rgba(16,185,129,0.14)' : 'rgba(239,68,68,0.14)'),
+                        color: row.passed === null ? '#b45309' : (row.passed ? '#047857' : '#dc2626'),
                       }}
                     >
-                      {row.passed ? (lang === 'ar' ? 'ناجح' : 'Pass') : (lang === 'ar' ? 'راسب' : 'Fail')}
+                      {row.passed === null
+                        ? (lang === 'ar' ? 'غير مكتملة الرصد' : 'Incomplete')
+                        : (row.passed ? (lang === 'ar' ? 'ناجح' : 'Pass') : (lang === 'ar' ? 'راسب' : 'Fail'))}
                     </span>
                   </td>
                 </tr>
-              ))
-            )}
+              );
+            })
+          )}
           </tbody>
         </table>
       </div>

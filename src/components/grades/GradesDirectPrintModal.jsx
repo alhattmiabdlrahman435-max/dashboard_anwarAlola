@@ -175,8 +175,8 @@ export default function GradesDirectPrintModal({
     return () => { ignore = true; };
   }, [activeTemplate, scopeType, targetTerm, selectedGradeTerm]);
 
-  // Determine subjects list for the selected class/grade
-  const activeSubjectsList = useMemo(() => {
+  // Determine subjects list and configs for the selected class/grade
+  const { activeSubjectsList, activeSubjectConfigs } = useMemo(() => {
     let classObj = null;
     if (scopeType === 'section') {
       classObj = classes.find(c => `${c.grade} - ${c.section}` === targetSection || c.name === targetSection);
@@ -193,14 +193,25 @@ export default function GradesDirectPrintModal({
       }
     }
 
+    const cfgs = classObj?.subjectConfigs || {};
+    let list = [];
     if (classObj && Array.isArray(classObj.subjects) && classObj.subjects.length > 0) {
-      return classObj.subjects;
+      list = classObj.subjects;
+    } else if (Array.isArray(subjects) && subjects.length > 0) {
+      list = subjects.map(s => s.name || s.name_ar).filter(Boolean);
+    } else {
+      list = ['القرآن الكريم', 'التربية الإسلامية', 'اللغة العربية', 'اللغة الإنجليزية', 'الرياضيات', 'العلوم'];
     }
-    if (Array.isArray(subjects) && subjects.length > 0) {
-      return subjects.map(s => s.name || s.name_ar).filter(Boolean);
-    }
-    return ['القرآن الكريم', 'التربية الإسلامية', 'اللغة العربية', 'اللغة الإنجليزية', 'الرياضيات', 'العلوم'];
+    // Exclude descriptive subjects from numeric multi-column rosters; individual certificates render descriptive rows separately
+    const basicOnly = list.filter((s) => cfgs[s]?.subject_type !== 'descriptive');
+    return { activeSubjectsList: basicOnly.length > 0 ? basicOnly : list, activeSubjectConfigs: cfgs };
   }, [scopeType, targetSection, targetGrade, targetStudentId, classes, students, subjects]);
+
+  const descriptiveCertSubjectsList = useMemo(() => {
+    return Object.entries(activeSubjectConfigs)
+      .filter(([, cfg]) => cfg?.subject_type === 'descriptive' && cfg?.show_in_certificate !== false)
+      .map(([name]) => name);
+  }, [activeSubjectConfigs]);
 
   useEffect(() => {
     let ignore = false;
@@ -1551,7 +1562,7 @@ export default function GradesDirectPrintModal({
               <div class="receipt-slip-container" style="margin-top:14px;padding-top:10px;border-top:2px dashed #062A5A;position:relative;">
                 <div style="text-align:center;margin-top:-18px;margin-bottom:6px;">
                   <span style="background:#ffffff;padding:0 10px;font-size:10.5px;font-weight:700;color:#64748b;">
-                    ✂️ يُقص ويُعاد للمدرسة بعد توقيع ولي الأمر (كعب إشعار النتيجة — P14)
+                    ✂️ يُقص ويُعاد للمدرسة بعد توقيع ولي الأمر (كعب إشعار النتيجة لولي الأمر)
                   </span>
                 </div>
                 <div style="border:1px solid #cbd5e1;border-radius:6px;padding:8px 12px;background:#f8fafc;font-size:11px;line-height:1.55;">
@@ -1942,8 +1953,21 @@ export default function GradesDirectPrintModal({
                           </tr>
                         `}
                       </thead>
-                      <tbody>
-                        ${certRows}
+                    <tbody>
+                      ${certRows}
+                      ${descriptiveCertSubjectsList.map((dSubj, dIdx) => {
+                        const gDesc = getGradeObj(st.id, dSubj, targetTerm === 'yearly' ? 'term2' : targetTerm);
+                        const gDescFallback = targetTerm === 'yearly' ? getGradeObj(st.id, dSubj, 'term1') : null;
+                        const descVal = gDesc?.descriptiveGrade || gDescFallback?.descriptiveGrade || 'لم يُرصد';
+                        const spanCols = !isYearly ? 10 : 17;
+                        return `
+                          <tr style="background:#f8fafc;">
+                            <td class="col-num sticky-print-col-1">${activeSubjectsList.length + dIdx + 1}</td>
+                            <td class="sticky-print-col-2" style="text-align:right;font-weight:800;background:#e2e8f0;">${dSubj}</td>
+                            <td colspan="${spanCols}" style="text-align:center;font-weight:800;color:#065f46;background:#f8fafc;">${descVal}</td>
+                          </tr>
+                        `;
+                      }).join('')}
                         ${!isYearly ? `
                           <tr class="summary-row">
                             <td class="sticky-print-col-1">📊</td>

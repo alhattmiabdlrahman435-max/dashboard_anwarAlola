@@ -458,8 +458,9 @@ export const AppProvider = ({ children }) => {
                 }
                 const monthKey = g.month; // 'm1', 'm2', 'm3', or 'final'
                 if (monthKey === 'final') {
-                  gradesMap[termKey][subjName].finalExam = Number(g.final_exam) || 0;
-                  gradesMap[termKey][subjName].final_recorded = true;
+                  const hasFinalVal = g.final_exam !== undefined && g.final_exam !== null;
+                  gradesMap[termKey][subjName].finalExam = hasFinalVal ? Number(g.final_exam) : null;
+                  gradesMap[termKey][subjName].final_recorded = hasFinalVal;
                   if (g.coursework !== undefined && g.coursework !== null) {
                     gradesMap[termKey][subjName].coursework = Number(g.coursework);
                   }
@@ -742,7 +743,11 @@ export const AppProvider = ({ children }) => {
     subjects,
   ) => {
     const token = localStorage.getItem("auth_token");
-    const num = rawNum === "" ? 0 : (parseFloat(rawNum) || 0);
+    const isDescriptiveField = monthKey === "descriptiveGrade" || field === "descriptiveGrade";
+    const descVal = isDescriptiveField
+      ? (rawNum === null || rawNum === undefined || String(rawNum).trim() === "" ? null : String(rawNum).trim())
+      : null;
+    const num = isDescriptiveField ? 0 : (rawNum === "" ? 0 : (parseFloat(rawNum) || 0));
 
     setDetailedGrades((prev) => {
       let studentRecord = prev.find((r) => r.studentId === studentId);
@@ -777,7 +782,9 @@ export const AppProvider = ({ children }) => {
             ? { ...termGrades[subject] } 
             : defaultDetailedGradeObj(0, 0, 0, 0, 0, 0);
 
-          if (monthKey === "finalExam") {
+          if (isDescriptiveField) {
+            subjectGrades.descriptiveGrade = descVal;
+          } else if (monthKey === "finalExam") {
             subjectGrades.finalExam = num;
             subjectGrades.final_recorded = true;
           } else if (monthKey === "coursework") {
@@ -820,10 +827,12 @@ export const AppProvider = ({ children }) => {
               student_id: Number(studentId),
               subject_id: subjectId,
               term: term === "term1" ? "1" : "2",
-              month: (monthKey === "finalExam" || monthKey === "coursework") ? "final" : monthKey,
+              month: (isDescriptiveField || monthKey === "finalExam" || monthKey === "coursework") ? "final" : monthKey,
             };
 
-            if (monthKey === "finalExam") {
+            if (isDescriptiveField) {
+              reqBody.descriptive_grade = subjGrades.descriptiveGrade ?? null;
+            } else if (monthKey === "finalExam") {
               reqBody.final_exam = subjGrades.finalExam;
             } else if (monthKey === "coursework") {
               reqBody.coursework = subjGrades.coursework;

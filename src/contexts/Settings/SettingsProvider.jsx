@@ -523,12 +523,11 @@ export default function SettingsProvider({ children }) {
       });
 
       const record = updatedList.find((r) => r.studentId === studentId);
-      const subjectsMap = {
-        الرياضيات: "math",
-        العلوم: "science",
-        "اللغة العربية": "arabic",
-        "اللغة الإنجليزية": "english",
-      };
+      const subjectsMap = {};
+      (subjects || []).forEach((s) => {
+        const sName = s.name || s.name_ar;
+        if (sName) subjectsMap[sName] = sName;
+      });
 
       setGrades((prevGrades) =>
         prevGrades.map((row) => {

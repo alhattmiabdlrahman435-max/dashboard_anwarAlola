@@ -1,9 +1,12 @@
-import { memo, useCallback } from 'react';
+import { memo, useCallback, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { useStudents } from '../../contexts/Students/useStudents';
 import { useSubjects } from '../../contexts/Subjects/useSubjects';
+import { useClasses } from '../../contexts/Classes/useClasses';
 import { calculateMonthTotal } from '../../utils/gradesHelper';
 import GradeInput from './GradeInput';
+
+const DESCRIPTIVE_OPTIONS = ['ممتاز', 'جيد جداً', 'جيد', 'مقبول', 'ضعيف'];
 
 const defaultDetailedGradeObj = (hw, att, beh, oral, wrt, final) => ({
   m1: { homework: hw, attendance: att, behavior: beh, oral: oral, written: wrt },
@@ -29,12 +32,23 @@ const SubjectView = memo(function SubjectView() {
 
   const { students } = useStudents();
   const { subjects } = useSubjects();
+  const { classes } = useClasses();
 
   const handleDetailedGradeChange = useCallback((studentId, subject, term, monthKey, field, val) => {
     handleDetailedGradeChangeContext(studentId, subject, term, monthKey, field, val, students, subjects);
   }, [handleDetailedGradeChangeContext, students, subjects]);
 
   const student = students.find(s => s.id === selectedGradeStudentId);
+  const studentClassObj = useMemo(() => {
+    if (!student) return null;
+    return (classes || []).find((c) =>
+      (student.class_id && Number(c.numericId || String(c.id).replace(/\D/g, '')) === Number(student.class_id)) ||
+      `${c.grade} - ${c.section}` === `${student.grade} - ${student.section}` ||
+      `${c.grade_ar} - ${c.section_ar}` === `${student.grade_ar || student.grade} - ${student.section_ar || student.section}`
+    );
+  }, [classes, student]);
+
+  const isDescriptive = studentClassObj?.subjectConfigs?.[selectedGradeSubject]?.subject_type === 'descriptive';
   const gradesData = getStudentDetailedGrades(selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm);
 
   const m1_total = calculateMonthTotal(gradesData.m1);
@@ -61,6 +75,28 @@ const SubjectView = memo(function SubjectView() {
         </div>
       </div>
 
+      {isDescriptive ? (
+        <div style={{ padding: '24px', backgroundColor: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-card)', marginTop: 'var(--space-md)', textAlign: 'center' }}>
+          <div style={{ marginBottom: '12px', fontSize: '13.5px', fontWeight: 700, color: '#1e3a8a', background: '#eff6ff', padding: '8px 14px', borderRadius: '8px', display: 'inline-block' }}>
+            ℹ️ مادة تقديرية — يُرصد لها التقدير الوصفي فقط ولا تُعرض لها درجات رقمية أو محصلات شهرية.
+          </div>
+          <div style={{ marginTop: '12px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '10px' }}>
+            <label style={{ fontWeight: 800, fontSize: '15px', color: 'var(--color-text-primary)' }}>التقدير الوصفي المعتمد للفصل:</label>
+            <select
+              value={gradesData?.descriptiveGrade || ''}
+              disabled={!canAction('detailedGrades', 'update')}
+              onChange={(e) => handleDetailedGradeChange(selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm, 'descriptiveGrade', 'descriptiveGrade', e.target.value)}
+              style={{ padding: '8px 24px', borderRadius: '10px', border: '1.5px solid #062A5A', fontWeight: 800, fontSize: '16px', color: gradesData?.descriptiveGrade ? '#065f46' : '#64748b', background: '#ffffff', minWidth: '220px', textAlign: 'center' }}
+            >
+              <option value="">— لم يُرصد —</option>
+              {DESCRIPTIVE_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>{opt}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+      ) : (
+      <>
       <div className="control-grade-table-container">
         <table className="control-grade-table">
           <thead>
@@ -309,6 +345,8 @@ const SubjectView = memo(function SubjectView() {
       >
         💾 {t.saveGradesBtn}
       </button>
+      </>
+      )}
     </>
   );
 })

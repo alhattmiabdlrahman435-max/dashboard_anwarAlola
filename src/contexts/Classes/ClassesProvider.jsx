@@ -100,6 +100,7 @@ export default function ClassesProvider({ children }) {
               section_en: cls.section_en,
               subjects: classSubjects,
               subjectTeachers: cls.subject_teachers || {},
+              subjectConfigs: cls.subject_configs || {},
               studentsCount: cls.students_count ?? 0,
               branch: cls.branch || '',
             };

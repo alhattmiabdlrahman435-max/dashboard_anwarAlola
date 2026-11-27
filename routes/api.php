@@ -115,6 +115,7 @@ Route::middleware(['auth:sanctum', 'year.access', 'year.writable', 'year.policy'
     // Grades - الدرجات
     Route::get('/grades/detailed/{studentId}', [GradeController::class, 'detailed']);
     Route::post('/grades/detailed', [GradeController::class, 'saveDetailed']);
+    Route::post('/grades/detailed/bulk', [GradeController::class, 'saveDetailedBulk']);
     Route::post('/grades/publish-month', [GradeController::class, 'publishMonthGrades']);
     Route::post('/grades/transfer-coursework', [GradeController::class, 'transferCoursework']);
     Route::post('/grades/clear-sheet', [GradeController::class, 'clearSheet']);

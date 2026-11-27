@@ -51,30 +51,42 @@ class ClassController extends Controller implements HasMiddleware
         ])->withCount('students')->get();
         
         foreach ($classes as $class) {
-            // جلب معرفات المواد المسجلة في جدول الحصص الأسبوعي لهذا الفصل للعام الدراسي النشط
-            $scheduleSubjectIds = \App\Models\Schedule::forAcademicYear($yearId)->where('class_id', $class->id)->pluck('subject_id')->toArray();
-            
-            // جلب المواد المقابلة
-            $scheduleSubjects = \App\Models\Subject::whereIn('id', $scheduleSubjectIds)->get();
-            
-            // دمج المواد دون تكرار
-            $mergedSubjects = $class->subjects->concat($scheduleSubjects)->unique('id')->values();
-            
-            // تعيين القائمة المدمجة كعلاقة المواد المقررة للفصل
-            $class->setRelation('subjects', $mergedSubjects);
+            // الإسناد الرسمي للمادة في العام الدراسي هو المصدر الوحيد لتفعيلها للرصد والنتائج (لا تُفعّل من جدول الحصص وحده)
+            $assignedSubjects = $class->teacherSubjects
+                ->map(fn($ts) => $ts->subject)
+                ->filter()
+                ->unique('id')
+                ->values();
+            $class->setRelation('subjects', $assignedSubjects);
 
-            // بناء خريطة المادة -> اسم المعلم لهذا الفصل
+            // بناء خريطة المادة -> اسم المعلم وخريطة تصنيف كل مادة للفصل
             $subjectTeachers = [];
+            $subjectConfigs = [];
             foreach ($class->teacherSubjects as $ts) {
-                if ($ts->subject && $ts->teacher) {
+                if ($ts->subject) {
                     $subName = $ts->subject->name_ar ?? $ts->subject->name;
-                    $tName = $ts->teacher->name_ar ?? $ts->teacher->name;
-                    if ($subName && $tName) {
-                        $subjectTeachers[$subName] = $tName;
+                    if ($ts->teacher && $subName) {
+                        $tName = $ts->teacher->name_ar ?? $ts->teacher->name;
+                        if ($tName) {
+                            $subjectTeachers[$subName] = $tName;
+                        }
+                    }
+                    if ($subName && !isset($subjectConfigs[$subName])) {
+                        $effectiveType = \App\Services\SubjectClassificationService::normalizeType($ts->subject_type ?: $ts->subject->default_type);
+                        $subjectConfigs[$subName] = [
+                            'assignment_id' => $ts->id,
+                            'subject_id' => $ts->subject->id,
+                            'default_type' => \App\Services\SubjectClassificationService::normalizeType($ts->subject->default_type),
+                            'subject_type' => $effectiveType,
+                            'is_custom_type' => (bool) $ts->is_custom_type,
+                            'show_in_grade_sheet' => $effectiveType === 'basic' ? true : (bool) $ts->show_in_grade_sheet,
+                            'show_in_certificate' => $effectiveType === 'basic' ? true : (bool) $ts->show_in_certificate,
+                        ];
                     }
                 }
             }
             $class->setAttribute('subject_teachers', $subjectTeachers);
+            $class->setAttribute('subject_configs', $subjectConfigs);
         }
 
         return response()->json([
@@ -107,20 +119,41 @@ class ClassController extends Controller implements HasMiddleware
         ], 201);
     }
 
-    public function show(string $id)
+    public function show(Request $request, string $id)
     {
-        $class = SchoolClass::with(['gradeLevel', 'subjects'])->find($id);
+        $yearId = \App\Services\AcademicYearService::resolveId($request);
+        $class = SchoolClass::with([
+            'gradeLevel',
+            'teacherSubjects' => fn($q) => $q->forAcademicYear($yearId)->with('subject'),
+        ])->find($id);
         if (!$class) {
             return response()->json(['success' => false, 'message' => 'الفصل غير موجود'], 404);
         }
-        
-        // جلب معرفات المواد المسجلة في جدول الحصص الأسبوعي لهذا الفصل
-        $scheduleSubjectIds = \App\Models\Schedule::where('class_id', $class->id)->pluck('subject_id')->toArray();
-        $scheduleSubjects = \App\Models\Subject::whereIn('id', $scheduleSubjectIds)->get();
-        
-        // دمج المواد دون تكرار
-        $mergedSubjects = $class->subjects->concat($scheduleSubjects)->unique('id')->values();
-        $class->setRelation('subjects', $mergedSubjects);
+
+        $assignedSubjects = $class->teacherSubjects
+            ->map(fn($ts) => $ts->subject)
+            ->filter()
+            ->unique('id')
+            ->values();
+        $class->setRelation('subjects', $assignedSubjects);
+
+        $subjectConfigs = [];
+        foreach ($class->teacherSubjects as $ts) {
+            if ($ts->subject) {
+                $subName = $ts->subject->name_ar ?? $ts->subject->name;
+                $effectiveType = \App\Services\SubjectClassificationService::normalizeType($ts->subject_type ?: $ts->subject->default_type);
+                $subjectConfigs[$subName] = [
+                    'assignment_id' => $ts->id,
+                    'subject_id' => $ts->subject->id,
+                    'default_type' => \App\Services\SubjectClassificationService::normalizeType($ts->subject->default_type),
+                    'subject_type' => $effectiveType,
+                    'is_custom_type' => (bool) $ts->is_custom_type,
+                    'show_in_grade_sheet' => $effectiveType === 'basic' ? true : (bool) $ts->show_in_grade_sheet,
+                    'show_in_certificate' => $effectiveType === 'basic' ? true : (bool) $ts->show_in_certificate,
+                ];
+            }
+        }
+        $class->setAttribute('subject_configs', $subjectConfigs);
 
         return response()->json(['success' => true, 'class' => $class]);
     }
@@ -189,10 +222,46 @@ class ClassController extends Controller implements HasMiddleware
 
         $request->validate([
             'subjects' => 'required|array',
+            'subject_configs' => 'sometimes|array',
+            'confirm_with_existing_grades' => 'sometimes|boolean',
         ]);
 
         $yearId = \App\Services\AcademicYearService::resolveId($request);
-        $subjectIds = \App\Models\Subject::whereIn('name_ar', $request->subjects)->pluck('id')->toArray();
+        if (\App\Services\SubjectClassificationService::isYearProtected($yearId)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'لا يمكن تعديل إسناد المواد وتصنيفاتها في عام دراسي مؤرشف أو مغلق.',
+            ], 422);
+        }
+
+        $subjectsByName = \App\Models\Subject::whereIn('name_ar', $request->subjects)->get()->keyBy('name_ar');
+        $subjectIds = $subjectsByName->pluck('id')->toArray();
+        $configsInput = is_array($request->input('subject_configs')) ? $request->input('subject_configs') : [];
+        $confirmWithExistingGrades = (bool) $request->input('confirm_with_existing_grades', false);
+
+        // التحقق المسبق من تغييرات النوع لإسنادات تحتوي على درجات
+        foreach ($subjectsByName as $subName => $subObj) {
+            $cfg = is_array($configsInput[$subName] ?? null) ? $configsInput[$subName] : [];
+            $existingRows = \App\Models\TeacherSubject::forAcademicYear($yearId)
+                ->where('class_id', $class->id)
+                ->where('subject_id', $subObj->id)
+                ->get();
+
+            if ($existingRows->isNotEmpty() && isset($cfg['subject_type'])) {
+                $newType = \App\Services\SubjectClassificationService::normalizeType($cfg['subject_type']);
+                $currentType = \App\Services\SubjectClassificationService::normalizeType($existingRows->first()->subject_type ?: $subObj->default_type);
+                if ($newType !== $currentType && !$confirmWithExistingGrades) {
+                    if (\App\Services\SubjectClassificationService::assignmentHasGrades($class->id, $subObj->id, $yearId)) {
+                        return response()->json([
+                            'success' => false,
+                            'requires_grade_confirmation' => true,
+                            'subject_name' => $subName,
+                            'message' => "تحتوي مادة ({$subName}) على درجات مسجلة في هذا الفصل والعام الدراسي، وتغيير نوعها قد يؤثر على النتائج.",
+                        ], 422);
+                    }
+                }
+            }
+        }
 
         \App\Models\TeacherSubject::forAcademicYear($yearId)
             ->where('class_id', $class->id)
@@ -202,12 +271,26 @@ class ClassController extends Controller implements HasMiddleware
         $defaultTeacher = \App\Models\User::where('role', 'teacher')->first() ?? \App\Models\User::where('role', 'admin')->first();
         $defaultTeacherId = $defaultTeacher ? $defaultTeacher->id : 1;
 
-        foreach ($subjectIds as $subId) {
-            $exists = \App\Models\TeacherSubject::forAcademicYear($yearId)
+        foreach ($subjectsByName as $subName => $subObj) {
+            $subId = $subObj->id;
+            $cfg = is_array($configsInput[$subName] ?? null) ? $configsInput[$subName] : [];
+            $defaultType = \App\Services\SubjectClassificationService::normalizeType($subObj->default_type);
+            $requestedType = isset($cfg['subject_type'])
+                ? \App\Services\SubjectClassificationService::normalizeType($cfg['subject_type'])
+                : $defaultType;
+            $showInGradeSheet = array_key_exists('show_in_grade_sheet', $cfg)
+                ? (bool) $cfg['show_in_grade_sheet']
+                : ($subObj->show_in_grade_sheet ?? true);
+            $showInCertificate = array_key_exists('show_in_certificate', $cfg)
+                ? (bool) $cfg['show_in_certificate']
+                : ($subObj->show_in_certificate ?? true);
+
+            $existingRows = \App\Models\TeacherSubject::forAcademicYear($yearId)
                 ->where('class_id', $class->id)
                 ->where('subject_id', $subId)
-                ->exists();
-            if (!$exists) {
+                ->get();
+
+            if ($existingRows->isEmpty()) {
                 $otherAssign = \App\Models\TeacherSubject::forAcademicYear($yearId)
                     ->where('subject_id', $subId)
                     ->whereNotNull('teacher_id')
@@ -219,7 +302,21 @@ class ClassController extends Controller implements HasMiddleware
                     'class_id' => $class->id,
                     'subject_id' => $subId,
                     'teacher_id' => $tId,
+                    'subject_type' => $requestedType,
+                    'is_custom_type' => $requestedType !== $defaultType,
+                    'show_in_grade_sheet' => $showInGradeSheet,
+                    'show_in_certificate' => $showInCertificate,
                 ]);
+            } else {
+                foreach ($existingRows as $ts) {
+                    $updatedType = isset($cfg['subject_type']) ? $requestedType : \App\Services\SubjectClassificationService::normalizeType($ts->subject_type ?: $defaultType);
+                    $ts->update([
+                        'subject_type' => $updatedType,
+                        'is_custom_type' => $updatedType !== $defaultType,
+                        'show_in_grade_sheet' => array_key_exists('show_in_grade_sheet', $cfg) ? $showInGradeSheet : $ts->show_in_grade_sheet,
+                        'show_in_certificate' => array_key_exists('show_in_certificate', $cfg) ? $showInCertificate : $ts->show_in_certificate,
+                    ]);
+                }
             }
         }
 

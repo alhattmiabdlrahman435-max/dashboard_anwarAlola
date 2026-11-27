@@ -59,6 +59,15 @@ const TermTransferView = memo(function TermTransferView({ selectedClass, selecte
 
   const subjectName = subjectObj ? (subjectObj.name || subjectObj.name_ar) : 'القرآن الكريم';
   const subjectId = subjectObj ? Number(String(subjectObj.id).replace(/\D/g, '')) : null;
+  const isDescriptive = useMemo(() => {
+    const cfg = targetClassObj?.subjectConfigs?.[subjectName];
+    if (cfg?.subject_type) {
+      if (cfg.is_custom_type) return cfg.subject_type === 'descriptive';
+      if (cfg.subject_type === 'descriptive') return true;
+    }
+    return (subjectObj?.default_type || subjectObj?.defaultType) === 'descriptive';
+  }, [targetClassObj, subjectName, subjectObj]);
+  const DESCRIPTIVE_OPTIONS = ['ممتاز', 'جيد جداً', 'جيد', 'مقبول', 'ضعيف'];
 
   const classStudents = useMemo(() => {
     if (!selectedClass) return [];
@@ -145,16 +154,18 @@ const TermTransferView = memo(function TermTransferView({ selectedClass, selecte
 
         {editable && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-            <button
-              type="button"
-              disabled={isTransferring || !targetClassId}
-              onClick={() => handleTransferClick(false)}
-              className="btn-primary-glass"
-              style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 14px' }}
-            >
-              <ArrowRightLeft size={15} />
-              <span>{lang === 'ar' ? `ترحيل محصلة (${subjectName})` : 'Transfer Subject Coursework'}</span>
-            </button>
+            {!isDescriptive && (
+              <button
+                type="button"
+                disabled={isTransferring || !targetClassId}
+                onClick={() => handleTransferClick(false)}
+                className="btn-primary-glass"
+                style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 14px' }}
+              >
+                <ArrowRightLeft size={15} />
+                <span>{lang === 'ar' ? `ترحيل محصلة (${subjectName})` : 'Transfer Subject Coursework'}</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={isTransferring || !targetClassId}
@@ -173,12 +184,116 @@ const TermTransferView = memo(function TermTransferView({ selectedClass, selecte
               }}
             >
               <CheckCircle2 size={15} />
-              <span>{lang === 'ar' ? 'ترحيل محصلة جميع المواد' : 'Transfer All Subjects'}</span>
+              <span>{lang === 'ar' ? 'ترحيل محصلة جميع المواد الأساسية' : 'Transfer All Basic Subjects'}</span>
             </button>
           </div>
         )}
       </div>
 
+      {isDescriptive ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div style={{ padding: '10px 14px', borderRadius: '8px', background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1e3a8a', fontWeight: 700, fontSize: '13px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+            <span>ℹ️ مادة تقديرية — لا تخضع لترحيل المحصلات أو الاختبارات الرقمية، ويُكتفى برصد التقدير الوصفي للفصل.</span>
+            {editable && classStudents.length > 0 && (
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '12px', color: '#062A5A' }}>⚡ تعبئة سريعة لجميع الطلاب:</span>
+                {DESCRIPTIVE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => {
+                      classStudents.forEach((st) => {
+                        handleDetailedGradeChangeContext(
+                          st.id,
+                          subjectName,
+                          selectedGradeTerm,
+                          'descriptiveGrade',
+                          'descriptiveGrade',
+                          opt,
+                          students,
+                          subjects
+                        );
+                      });
+                      setToastMessage?.(`✅ تم رصد التقدير (${opt}) لمادة (${subjectName}) لجميع طلاب الفصل (${classStudents.length} طالب).`);
+                    }}
+                    style={{
+                      padding: '3px 10px',
+                      borderRadius: '6px',
+                      border: '1px solid #2563eb',
+                      background: '#ffffff',
+                      color: '#1d4ed8',
+                      fontWeight: 800,
+                      fontSize: '11.5px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {opt}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="control-grade-table-container">
+            <table className="control-grade-table">
+              <thead>
+                <tr>
+                  <th style={{ width: '48px' }}>#</th>
+                  <th className="sticky-col-name" style={{ textAlign: 'right', minWidth: '200px' }}>
+                    {lang === 'ar' ? 'اسم الطالب' : 'Student Name'}
+                  </th>
+                  <th>{lang === 'ar' ? 'التقدير الوصفي المعتمد' : 'Descriptive Assessment'}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {classStudents.length === 0 ? (
+                  <tr>
+                    <td colSpan={3} style={{ textAlign: 'center', padding: '24px', opacity: 0.7 }}>
+                      {lang === 'ar' ? 'لا يوجد طلاب في هذا الصف.' : 'No students in this class.'}
+                    </td>
+                  </tr>
+                ) : (
+                  classStudents.map((st, idx) => {
+                    const sData = getStudentDetailedGrades(st.id, subjectName, selectedGradeTerm) || {};
+                    const curDesc = sData.descriptiveGrade || '';
+                    return (
+                      <tr key={st.id}>
+                        <td style={{ textAlign: 'center', fontWeight: 600 }}>{idx + 1}</td>
+                        <td className="sticky-col-name" style={{ textAlign: 'right', fontWeight: 700 }}>
+                          {lang === 'ar' ? (st.name || st.name_ar) : (st.nameEn || st.name)}
+                        </td>
+                        <td style={{ textAlign: 'center', padding: '6px' }}>
+                          <select
+                            value={curDesc}
+                            disabled={!editable}
+                            onChange={(e) =>
+                              handleDetailedGradeChangeContext(
+                                st.id,
+                                subjectName,
+                                selectedGradeTerm,
+                                'descriptiveGrade',
+                                'descriptiveGrade',
+                                e.target.value,
+                                students,
+                                subjects
+                              )
+                            }
+                            style={{ padding: '5px 16px', borderRadius: '8px', border: '1px solid #cbd5e1', fontWeight: 800, color: curDesc ? '#065f46' : '#64748b', background: '#ffffff', minWidth: '165px', textAlign: 'center' }}
+                          >
+                            <option value="">— لم يُرصد —</option>
+                            {DESCRIPTIVE_OPTIONS.map((opt) => (
+                              <option key={opt} value={opt}>{opt}</option>
+                            ))}
+                          </select>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
       <div className="control-grade-table-container">
         <table className="control-grade-table">
           <thead>
@@ -190,8 +305,12 @@ const TermTransferView = memo(function TermTransferView({ selectedClass, selecte
               <th>{lang === 'ar' ? 'م1 (100)' : 'M1'}</th>
               <th>{lang === 'ar' ? 'م2 (100)' : 'M2'}</th>
               <th>{lang === 'ar' ? 'م3 (100)' : 'M3'}</th>
-              <th>{lang === 'ar' ? 'المحسوب (20)' : 'Calc (20)'}</th>
-              <th>{lang === 'ar' ? 'المحصلة المرحلة (20)' : 'Transferred (20)'}</th>
+              <th title="تُحسب تلقائياً من مجموع الأشهر الثلاثة: (م1 + م2 + م3) ÷ 15">
+                {lang === 'ar' ? 'المحصلة المحسوبة تلقائياً (20)' : 'Auto Calc (20)'}
+              </th>
+              <th title="المحصلة المعتمدة والمثبتة في سجل الفصل النهائي بعد الترحيل">
+                {lang === 'ar' ? 'المحصلة المعتمدة / المرحّلة (20)' : 'Transferred (20)'}
+              </th>
               <th>{examLabel}</th>
               <th>{lang === 'ar' ? 'مجموع الترم (50)' : 'Term Total (50)'}</th>
               <th>{lang === 'ar' ? 'التقدير' : 'Estimate'}</th>
@@ -280,6 +399,7 @@ const TermTransferView = memo(function TermTransferView({ selectedClass, selecte
           </tbody>
         </table>
       </div>
+      )}
     </div>
   );
 });

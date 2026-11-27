@@ -32,8 +32,12 @@ export default function SubjectsProvider({ children }) {
         if (data.success) {
           const mapped = data.subjects.map((sub) => ({
             id: `sub-${sub.id}`,
+            numericId: sub.id,
             name: sub.name_ar,
             nameEn: sub.name_en,
+            defaultType: sub.default_type || 'basic',
+            showInGradeSheet: sub.show_in_grade_sheet !== false,
+            showInCertificate: sub.show_in_certificate !== false,
           }));
           setSubjects(mapped);
           setIsStale(false);

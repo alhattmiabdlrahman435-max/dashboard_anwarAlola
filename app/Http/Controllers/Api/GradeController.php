@@ -69,6 +69,9 @@ class GradeController extends Controller implements HasMiddleware
             ->where('is_control', false);
         $grades = $gradesQuery->get();
 
+        $assignmentsBySubject = \App\Services\SubjectClassificationService::resolveClassAssignments((int) $student->class_id, $activeYearId)
+            ->keyBy('subject_id');
+
         if ($user && $user->role === 'parent') {
             // Strict academic_year_id match (AY-02): legacy NULL or previous-year notifications NEVER unlock new-year grades
             $publishedPeriods = \App\Models\Notification::where('academic_year_id', $activeYearId)
@@ -77,43 +80,137 @@ class GradeController extends Controller implements HasMiddleware
                 ->pluck('type')
                 ->toArray();
 
-            $grades = $grades->filter(function($grade) use ($publishedPeriods) {
+            $grades = $grades->filter(function($grade) use ($publishedPeriods, $assignmentsBySubject) {
                 $termKey = $grade->term === 1 ? 'term1' : 'term2';
-                $monthKey = $grade->month === 0 ? 'final' : ('m' . $grade->month);
-                $expectedType = "grade_published:{$termKey}:{$monthKey}";
+                $cfg = $assignmentsBySubject->get($grade->subject_id);
+                $isDesc = ($cfg['subject_type'] ?? ($grade->subject?->default_type ?? 'basic')) === 'descriptive';
 
-                return in_array($expectedType, $publishedPeriods);
+                if ($isDesc) {
+                    if ($grade->month !== 0) {
+                        return false;
+                    }
+                    foreach ($publishedPeriods as $period) {
+                        if (str_starts_with($period, "grade_published:{$termKey}:") || $period === 'grade_published:yearly') {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+
+                $monthKey = $grade->month === 0 ? 'final' : ('m' . $grade->month);
+                $expectedPrefix = "grade_published:{$termKey}:{$monthKey}";
+
+                foreach ($publishedPeriods as $period) {
+                    if ($period === $expectedPrefix || str_starts_with($period, $expectedPrefix . ':') || $period === 'grade_published:yearly') {
+                        return true;
+                    }
+                    // When any monthly period in a term is published and the student only has term summary (month=0) rows, allow viewing the subject list
+                    if ($grade->month === 0 && str_starts_with($period, "grade_published:{$termKey}:")) {
+                        return true;
+                    }
+                }
+                return false;
+            });
+        } else {
+            // For non-parent callers, also suppress stale monthly rows on descriptive subjects so numeric fields never leak
+            $grades = $grades->filter(function($grade) use ($assignmentsBySubject) {
+                $cfg = $assignmentsBySubject->get($grade->subject_id);
+                $isDesc = ($cfg['subject_type'] ?? ($grade->subject?->default_type ?? 'basic')) === 'descriptive';
+                return !$isDesc || $grade->month === 0;
             });
         }
 
-        $mappedGrades = $grades->map(function($grade) {
+        $mappedGrades = $grades->map(function($grade) use ($assignmentsBySubject) {
             // Map term and month to frontend keys if necessary
             $termKey = $grade->term === 1 ? 'term1' : 'term2';
             $monthKey = $grade->month === 0 ? 'final' : ('m' . $grade->month);
+            $cfg = $assignmentsBySubject->get($grade->subject_id);
+            $subjectType = $cfg['subject_type'] ?? ($grade->subject?->default_type ?? 'basic');
+            $isDesc = $subjectType === 'descriptive';
 
             return [
                 'id' => $grade->id,
                 'student_id' => $grade->student_id,
                 'subject_id' => $grade->subject_id,
                 'subject' => $grade->subject,
+                'subject_type' => $subjectType,
+                'show_in_grade_sheet' => (bool) ($cfg['show_in_grade_sheet'] ?? ($grade->subject?->show_in_grade_sheet ?? true)),
+                'show_in_certificate' => (bool) ($cfg['show_in_certificate'] ?? ($grade->subject?->show_in_certificate ?? true)),
                 'term' => $termKey,
-                'month' => $monthKey,
-                'hw_grade' => $grade->homework,
-                'att_grade' => $grade->attendance,
-                'beh_grade' => $grade->behavior,
-                'oral_grade' => $grade->oral,
-                'wrt_grade' => $grade->written,
-                'final_exam' => $grade->final_exam,
-                'coursework' => $grade->coursework,
+                'month' => $isDesc ? 'final' : $monthKey,
+                'hw_grade' => $isDesc ? null : $grade->homework,
+                'att_grade' => $isDesc ? null : $grade->attendance,
+                'beh_grade' => $isDesc ? null : $grade->behavior,
+                'oral_grade' => $isDesc ? null : $grade->oral,
+                'wrt_grade' => $isDesc ? null : $grade->written,
+                'final_exam' => $isDesc ? null : $grade->final_exam,
+                'coursework' => $isDesc ? null : $grade->coursework,
+                'descriptive_grade' => $grade->descriptive_grade,
                 'is_control' => $grade->is_control,
                 // Calculations mapped for frontend
-                'month_total' => $grade->homework + $grade->attendance + $grade->behavior + $grade->oral + $grade->written,
+                'month_total' => $isDesc ? null : ($grade->homework + $grade->attendance + $grade->behavior + $grade->oral + $grade->written),
             ];
-        })->values();
+        })->values()->all();
+
+        // Ensure assigned class subjects (especially descriptive subjects, and basic subjects in an unlocked term)
+        // appear in the payload whenever the student has published grades in that term (for parents) or for staff callers.
+        $assignmentsToSynthesize = ($user && $user->role === 'parent')
+            ? $assignmentsBySubject
+            : $assignmentsBySubject->filter(fn($cfg) => ($cfg['subject_type'] ?? 'basic') === 'descriptive');
+        if ($assignmentsToSynthesize->isNotEmpty()) {
+            $subjModels = \App\Models\Subject::whereIn('id', $assignmentsToSynthesize->keys()->all())->get()->keyBy('id');
+            $existingKeys = collect($mappedGrades)->map(fn($g) => $g['subject_id'] . ':' . $g['term'])->flip();
+            $unlockedTerms = ['term1', 'term2'];
+            if ($user && $user->role === 'parent') {
+                $unlockedTerms = [];
+                foreach (['term1', 'term2'] as $tk) {
+                    foreach ($publishedPeriods ?? [] as $p) {
+                        if (str_starts_with($p, "grade_published:{$tk}:") || $p === 'grade_published:yearly') {
+                            $unlockedTerms[] = $tk;
+                            break;
+                        }
+                    }
+                }
+            }
+            foreach ($assignmentsToSynthesize as $subId => $cfg) {
+                $subModel = $subjModels->get($subId);
+                if (!$subModel) {
+                    continue;
+                }
+                $subType = $cfg['subject_type'] ?? ($subModel->default_type ?? 'basic');
+                $isDesc = $subType === 'descriptive';
+                foreach ($unlockedTerms as $tk) {
+                    if (!$existingKeys->has("{$subId}:{$tk}")) {
+                        $mappedGrades[] = [
+                            'id' => null,
+                            'student_id' => (int) $student->id,
+                            'subject_id' => (int) $subId,
+                            'subject' => $subModel,
+                            'subject_type' => $subType,
+                            'show_in_grade_sheet' => (bool) ($cfg['show_in_grade_sheet'] ?? true),
+                            'show_in_certificate' => (bool) ($cfg['show_in_certificate'] ?? true),
+                            'term' => $tk,
+                            'month' => 'final',
+                            'hw_grade' => null,
+                            'att_grade' => null,
+                            'beh_grade' => null,
+                            'oral_grade' => null,
+                            'wrt_grade' => null,
+                            'final_exam' => null,
+                            'coursework' => $isDesc ? null : 0,
+                            'descriptive_grade' => null,
+                            'is_control' => false,
+                            'month_total' => $isDesc ? null : 0,
+                        ];
+                    }
+                }
+            }
+        }
 
         return response()->json([
             'success' => true,
-            'grades' => $mappedGrades
+            'grades' => $mappedGrades,
+            'descriptive_policy' => \App\Models\SchoolSetting::current()->getDescriptivePolicy(),
         ]);
     }
 
@@ -127,13 +224,14 @@ class GradeController extends Controller implements HasMiddleware
             'subject_id' => 'required|integer|exists:subjects,id',
             'term' => 'required|string|in:term1,term2,1,2',
             'month' => 'required|string|in:m1,m2,m3,final,1,2,3,0',
-            'hw_grade' => 'numeric|between:0,15',
-            'att_grade' => 'numeric|between:0,15',
-            'beh_grade' => 'numeric|between:0,10',
-            'oral_grade' => 'numeric|between:0,10',
-            'wrt_grade' => 'numeric|between:0,50',
+            'hw_grade' => 'nullable|numeric|between:0,15',
+            'att_grade' => 'nullable|numeric|between:0,15',
+            'beh_grade' => 'nullable|numeric|between:0,10',
+            'oral_grade' => 'nullable|numeric|between:0,10',
+            'wrt_grade' => 'nullable|numeric|between:0,50',
             'final_exam' => 'nullable|numeric|between:0,30',
             'coursework' => 'nullable|numeric|between:0,20',
+            'descriptive_grade' => 'nullable|string|max:100',
         ]);
 
         $student = Student::findOrFail($request->student_id);
@@ -147,19 +245,18 @@ class GradeController extends Controller implements HasMiddleware
             ], 403);
         }
 
-        // Mapping from string format (term1/term2) to integer (1/2)
         $termVal = ($request->term === 'term2' || $request->term === '2') ? 2 : 1;
-
-        // Mapping from month string (m1/m2/m3/final) to integer (1/2/3/0)
-        $monthVal = match ($request->month) {
-            'm1', '1' => 1,
-            'm2', '2' => 2,
-            'm3', '3' => 3,
-            'final', '0', 0 => 0,
-            default => 1,
-        };
-
+        $monthVal = $this->normalizeDetailedMonth($request->month);
         $yearId = AcademicYearService::resolveId($request);
+
+        $subCfg = \App\Services\SubjectClassificationService::resolveClassAssignments((int) $student->class_id, $yearId)
+            ->firstWhere('subject_id', (int) $request->subject_id);
+        if (($subCfg['subject_type'] ?? 'basic') === 'descriptive' && !$request->exists('descriptive_grade')) {
+            return response()->json([
+                'success' => false,
+                'message' => 'المادة تقديرية في هذا الفصل ولا تقبل رصد درجات رقمية.',
+            ], 422);
+        }
 
         $lockSvc = app(\App\Services\OperationLockService::class);
         $scopeType = $monthVal === 0 ? 'final' : 'month';
@@ -167,95 +264,10 @@ class GradeController extends Controller implements HasMiddleware
             return $lockResp;
         }
 
-        $updatePayload = [
-            'homework' => $request->hw_grade ?: 0,
-            'attendance' => $request->att_grade ?: 0,
-            'behavior' => $request->beh_grade ?: 0,
-            'oral' => $request->oral_grade ?: 0,
-            'written' => $request->wrt_grade ?: 0,
-        ];
-        if ($request->has('final_exam')) {
-            $updatePayload['final_exam'] = $request->final_exam;
-        }
-        if ($request->has('coursework')) {
-            $updatePayload['coursework'] = $request->coursework;
-        }
+        $grade = $this->persistDetailedGrade($request->all(), $yearId, $termVal, $monthVal);
 
-        $grade = Grade::updateOrCreate(
-            [
-                'academic_year_id' => $yearId,
-                'student_id' => $request->student_id,
-                'subject_id' => $request->subject_id,
-                'term' => $termVal,
-                'month' => $monthVal,
-                'is_control' => false,
-            ],
-            $updatePayload
-        );
-
-        $grade->load(['student.schoolClass', 'subject']);
-        $student = $grade->student;
-
-        if ($student && $student->class_id) {
-            $classId = $student->class_id;
-
-            // 1. Get all student IDs in this class
-            $studentsInClass = Student::where('class_id', $classId)->get();
-            $studentIds = $studentsInClass->pluck('id')->toArray();
-            $totalStudentsInClass = count($studentIds);
-
-            // 2. Get subject IDs assigned to this class
-            $subjectIds = \App\Models\TeacherSubject::where('class_id', $classId)->pluck('subject_id')->unique()->toArray();
-            if (empty($subjectIds)) {
-                $subjectIds = \App\Models\Subject::pluck('id')->toArray();
-            }
-            $totalSubjectsInClass = count($subjectIds);
-
-            // 3. Count existing grade records for these students and subjects for this term/month
-            $gradesCount = Grade::forAcademicYear($yearId)
-                ->whereIn('student_id', $studentIds)
-                ->whereIn('subject_id', $subjectIds)
-                ->where('term', $termVal)
-                ->where('month', $monthVal)
-                ->where('is_control', false)
-                ->count();
-
-            // 4. Check if all grades are recorded
-            if ($gradesCount >= ($totalStudentsInClass * $totalSubjectsInClass)) {
-                $className = $student->schoolClass ? ($student->schoolClass->grade_ar . ' - ' . $student->schoolClass->section_ar) : 'غير معروف';
-                $monthNames = [
-                    'm1' => 'للمحصلة الأولى',
-                    'm2' => 'للمحصلة الثانية',
-                    'm3' => 'للمحصلة الثالثة',
-                    '1' => 'للمحصلة الأولى',
-                    '2' => 'للمحصلة الثانية',
-                    '3' => 'للمحصلة الثالثة',
-                    'final' => 'للاختبار النهائي',
-                    '0' => 'للاختبار النهائي',
-                ];
-                $monthText = $monthNames[$request->month] ?? $request->month;
-
-                $notifTitle = "📊 درجات جاهزة للمراجعة: {$className}";
-                $notifContent = "تم اكتمال رصد درجات جميع المواد لجميع الطلاب في {$className} {$monthText} (الترم {$termVal}). يمكنك مراجعتها واعتمادها الآن.";
-
-                $alreadyNotified = \App\Models\Notification::where('academic_year_id', $yearId)
-                    ->where('title', $notifTitle)
-                    ->where('content', $notifContent)
-                    ->exists();
-
-                if (!$alreadyNotified) {
-                    \App\Models\Notification::create([
-                        'academic_year_id' => $yearId,
-                        'title' => $notifTitle,
-                        'content' => $notifContent,
-                        'type' => 'info',
-                        'is_read' => false,
-                        'student_id' => null,
-                        'class_id' => null,
-                        'teacher_id' => null,
-                    ]);
-                }
-            }
+        if ($student->class_id) {
+            $this->notifyIfClassGradesCompleted($yearId, (int)$student->class_id, $termVal, $monthVal, (string)$request->month);
         }
 
         return response()->json([
@@ -263,6 +275,344 @@ class GradeController extends Controller implements HasMiddleware
             'message' => 'تم رصد الدرجات التفصيلية بنجاح',
             'grade' => $grade
         ]);
+    }
+
+    /**
+     * حفظ مجمع لدرجات تفصيلية لمجموعة طلاب في طلب واحد مع معالجة مستقلة لكل عنصر
+     */
+    public function saveDetailedBulk(Request $request)
+    {
+        $request->validate([
+            'items' => 'required|array|min:1|max:500',
+        ]);
+
+        $user = $request->user();
+        $scopedClassIds = PermissionService::getScopedClassIds($user, 'detailedGrades');
+        $yearId = AcademicYearService::resolveId($request);
+        $lockSvc = app(\App\Services\OperationLockService::class);
+
+        $items = $request->input('items', []);
+        $studentIds = collect($items)->pluck('student_id')->filter()->unique()->values()->all();
+        $studentsMap = Student::whereIn('id', $studentIds)->get()->keyBy('id');
+
+        $subjectIds = collect($items)->pluck('subject_id')->filter()->unique()->values()->all();
+        $validSubjectIds = \App\Models\Subject::whereIn('id', $subjectIds)->pluck('id')->flip();
+
+        $lockCache = [];
+        $completionChecks = [];
+        $results = [];
+        $succeededCount = 0;
+        $failedCount = 0;
+
+        $rules = [
+            'student_id' => 'required|integer',
+            'subject_id' => 'required|integer',
+            'term' => 'required|string|in:term1,term2,1,2',
+            'month' => 'required|string|in:m1,m2,m3,final,1,2,3,0',
+            'hw_grade' => 'nullable|numeric|between:0,15',
+            'att_grade' => 'nullable|numeric|between:0,15',
+            'beh_grade' => 'nullable|numeric|between:0,10',
+            'oral_grade' => 'nullable|numeric|between:0,10',
+            'wrt_grade' => 'nullable|numeric|between:0,50',
+            'final_exam' => 'nullable|numeric|between:0,30',
+            'coursework' => 'nullable|numeric|between:0,20',
+            'descriptive_grade' => 'nullable|string|max:100',
+        ];
+
+        foreach ($items as $idx => $item) {
+            if (!is_array($item)) {
+                $failedCount++;
+                $results[] = [
+                    'index' => $idx,
+                    'student_id' => null,
+                    'term' => null,
+                    'month' => null,
+                    'success' => false,
+                    'status' => 422,
+                    'message' => 'صيغة عنصر الدرجة غير صالحة.',
+                ];
+                continue;
+            }
+
+            $validator = \Illuminate\Support\Facades\Validator::make($item, $rules);
+            $sId = $item['student_id'] ?? null;
+            $termRaw = $item['term'] ?? null;
+            $monthRaw = $item['month'] ?? null;
+
+            if ($validator->fails() || !isset($validSubjectIds[(int)($item['subject_id'] ?? 0)])) {
+                $failedCount++;
+                $results[] = [
+                    'index' => $idx,
+                    'student_id' => $sId,
+                    'term' => $termRaw,
+                    'month' => $monthRaw,
+                    'success' => false,
+                    'status' => 422,
+                    'message' => $validator->errors()->first() ?: 'بيانات الدرجة أو المادة غير صالحة.',
+                ];
+                continue;
+            }
+
+            $student = $studentsMap->get((int)$sId);
+            if (!$student) {
+                $failedCount++;
+                $results[] = [
+                    'index' => $idx,
+                    'student_id' => $sId,
+                    'term' => $termRaw,
+                    'month' => $monthRaw,
+                    'success' => false,
+                    'status' => 404,
+                    'message' => 'الطالب غير موجود.',
+                ];
+                continue;
+            }
+
+            $classAssignments = \App\Services\SubjectClassificationService::resolveClassAssignments((int) $student->class_id, $yearId)
+                ->keyBy('subject_id');
+            $subCfg = $classAssignments->get((int) $item['subject_id']);
+            if (($subCfg['subject_type'] ?? 'basic') === 'descriptive' && !array_key_exists('descriptive_grade', $item)) {
+                $failedCount++;
+                $results[] = [
+                    'index' => $idx,
+                    'student_id' => $sId,
+                    'term' => $termRaw,
+                    'month' => $monthRaw,
+                    'success' => false,
+                    'status' => 422,
+                    'message' => 'المادة تقديرية في هذا الفصل ولا تقبل رصد درجات رقمية.',
+                ];
+                continue;
+            }
+
+            if ($scopedClassIds !== null && !in_array($student->class_id, $scopedClassIds)) {
+                $failedCount++;
+                $results[] = [
+                    'index' => $idx,
+                    'student_id' => $sId,
+                    'term' => $termRaw,
+                    'month' => $monthRaw,
+                    'success' => false,
+                    'status' => 403,
+                    'message' => 'غير مصرح لك برصد درجات لطالب خارج فصولك المحددة.',
+                ];
+                continue;
+            }
+
+            $termVal = ($termRaw === 'term2' || $termRaw === '2') ? 2 : 1;
+            $monthVal = $this->normalizeDetailedMonth((string)$monthRaw);
+            $scopeType = $monthVal === 0 ? 'final' : 'month';
+            $lockKey = "{$termVal}_{$scopeType}_{$monthVal}_{$student->class_id}";
+
+            if (!array_key_exists($lockKey, $lockCache)) {
+                $lockCache[$lockKey] = $lockSvc->findGradeLock($yearId, $termVal, $scopeType, $monthVal, $student->class_id);
+            }
+            $lock = $lockCache[$lockKey];
+            if ($lock) {
+                $failedCount++;
+                $reasonSuffix = $lock->reason ? " (السبب: {$lock->reason})" : '';
+                $results[] = [
+                    'index' => $idx,
+                    'student_id' => $sId,
+                    'term' => $termRaw,
+                    'month' => $monthRaw,
+                    'success' => false,
+                    'status' => 423,
+                    'code' => 'GRADE_PERIOD_LOCKED',
+                    'message' => "عمليات الدرجات مقفلة لهذه الفترة{$reasonSuffix}.",
+                ];
+                continue;
+            }
+
+            try {
+                \Illuminate\Support\Facades\DB::transaction(function () use ($item, $yearId, $termVal, $monthVal) {
+                    $this->persistDetailedGrade($item, $yearId, $termVal, $monthVal);
+                });
+
+                $succeededCount++;
+                $results[] = [
+                    'index' => $idx,
+                    'student_id' => $sId,
+                    'term' => $termRaw,
+                    'month' => $monthRaw,
+                    'success' => true,
+                    'status' => 200,
+                ];
+
+                if ($student->class_id) {
+                    $cKey = "{$student->class_id}_{$termVal}_{$monthVal}";
+                    $completionChecks[$cKey] = [
+                        'class_id' => (int)$student->class_id,
+                        'term' => $termVal,
+                        'month' => $monthVal,
+                        'month_raw' => (string)$monthRaw,
+                    ];
+                }
+            } catch (\Throwable $e) {
+                $failedCount++;
+                $results[] = [
+                    'index' => $idx,
+                    'student_id' => $sId,
+                    'term' => $termRaw,
+                    'month' => $monthRaw,
+                    'success' => false,
+                    'status' => 500,
+                    'message' => 'تعذر حفظ الدرجة في قاعدة البيانات.',
+                ];
+            }
+        }
+
+        foreach ($completionChecks as $chk) {
+            $this->notifyIfClassGradesCompleted(
+                $yearId,
+                $chk['class_id'],
+                $chk['term'],
+                $chk['month'],
+                $chk['month_raw']
+            );
+        }
+
+        return response()->json([
+            'success' => $failedCount === 0,
+            'message' => $failedCount === 0
+                ? 'تم حفظ جميع الدرجات بنجاح'
+                : "تم حفظ {$succeededCount} درجة، وفشل {$failedCount} درجة",
+            'summary' => [
+                'total' => count($items),
+                'succeeded' => $succeededCount,
+                'failed' => $failedCount,
+            ],
+            'results' => $results,
+        ], $succeededCount === 0 && $failedCount > 0 ? 422 : 200);
+    }
+
+    private function normalizeDetailedMonth(string|int $month): int
+    {
+        return match ((string)$month) {
+            'm1', '1' => 1,
+            'm2', '2' => 2,
+            'm3', '3' => 3,
+            'final', '0' => 0,
+            default => 1,
+        };
+    }
+
+    private function persistDetailedGrade(array $data, ?int $yearId, int $termVal, int $monthVal): Grade
+    {
+        $student = Student::find($data['student_id']);
+        $subCfg = $student
+            ? \App\Services\SubjectClassificationService::resolveClassAssignments((int) $student->class_id, $yearId)
+                ->firstWhere('subject_id', (int) $data['subject_id'])
+            : null;
+        $isDescriptive = ($subCfg['subject_type'] ?? 'basic') === 'descriptive';
+
+        if ($isDescriptive) {
+            return Grade::updateOrCreate(
+                [
+                    'academic_year_id' => $yearId,
+                    'student_id' => $data['student_id'],
+                    'subject_id' => $data['subject_id'],
+                    'term' => $termVal,
+                    'month' => 0,
+                    'is_control' => false,
+                ],
+                [
+                    'descriptive_grade' => $data['descriptive_grade'] ?? null,
+                ]
+            );
+        }
+
+        $updatePayload = [
+            'homework' => $data['hw_grade'] ?? 0,
+            'attendance' => $data['att_grade'] ?? 0,
+            'behavior' => $data['beh_grade'] ?? 0,
+            'oral' => $data['oral_grade'] ?? 0,
+            'written' => $data['wrt_grade'] ?? 0,
+        ];
+        if (array_key_exists('final_exam', $data)) {
+            $updatePayload['final_exam'] = $data['final_exam'];
+        }
+        if (array_key_exists('coursework', $data)) {
+            $updatePayload['coursework'] = $data['coursework'];
+        }
+        if (array_key_exists('descriptive_grade', $data)) {
+            $updatePayload['descriptive_grade'] = $data['descriptive_grade'];
+        }
+
+        return Grade::updateOrCreate(
+            [
+                'academic_year_id' => $yearId,
+                'student_id' => $data['student_id'],
+                'subject_id' => $data['subject_id'],
+                'term' => $termVal,
+                'month' => $monthVal,
+                'is_control' => false,
+            ],
+            $updatePayload
+        );
+    }
+
+    private function notifyIfClassGradesCompleted(?int $yearId, int $classId, int $termVal, int $monthVal, string $monthRaw): void
+    {
+        $studentIds = Student::where('class_id', $classId)->pluck('id')->all();
+        $totalStudentsInClass = count($studentIds);
+        if ($totalStudentsInClass === 0) {
+            return;
+        }
+
+        $subjectIds = \App\Services\SubjectClassificationService::resolveBasicSubjectIds($classId, $yearId);
+        if (empty($subjectIds)) {
+            return;
+        }
+        $totalSubjectsInClass = count($subjectIds);
+
+        $gradesCountQuery = Grade::forAcademicYear($yearId)
+            ->whereIn('student_id', $studentIds)
+            ->whereIn('subject_id', $subjectIds)
+            ->where('term', $termVal)
+            ->where('month', $monthVal)
+            ->where('is_control', false);
+        if ($monthVal === 0) {
+            $gradesCountQuery->whereNotNull('final_exam');
+        }
+        $gradesCount = $gradesCountQuery->count();
+
+        if ($gradesCount >= ($totalStudentsInClass * $totalSubjectsInClass)) {
+            $schoolClass = \App\Models\SchoolClass::find($classId);
+            $className = $schoolClass ? ($schoolClass->grade_ar . ' - ' . $schoolClass->section_ar) : 'غير معروف';
+            $monthNames = [
+                'm1' => 'للمحصلة الأولى',
+                'm2' => 'للمحصلة الثانية',
+                'm3' => 'للمحصلة الثالثة',
+                '1' => 'للمحصلة الأولى',
+                '2' => 'للمحصلة الثانية',
+                '3' => 'للمحصلة الثالثة',
+                'final' => 'للاختبار النهائي',
+                '0' => 'للاختبار النهائي',
+            ];
+            $monthText = $monthNames[$monthRaw] ?? $monthRaw;
+
+            $notifTitle = "📊 درجات جاهزة للمراجعة: {$className}";
+            $notifContent = "تم اكتمال رصد درجات جميع المواد لجميع الطلاب في {$className} {$monthText} (الترم {$termVal}). يمكنك مراجعتها واعتمادها الآن.";
+
+            $alreadyNotified = \App\Models\Notification::where('academic_year_id', $yearId)
+                ->where('title', $notifTitle)
+                ->where('content', $notifContent)
+                ->exists();
+
+            if (!$alreadyNotified) {
+                \App\Models\Notification::create([
+                    'academic_year_id' => $yearId,
+                    'title' => $notifTitle,
+                    'content' => $notifContent,
+                    'type' => 'info',
+                    'is_read' => false,
+                    'student_id' => null,
+                    'class_id' => null,
+                    'teacher_id' => null,
+                ]);
+            }
+        }
     }
 
     /**
@@ -392,20 +742,32 @@ class GradeController extends Controller implements HasMiddleware
         $paginator = $query->paginate($perPage);
         $students = $paginator->getCollection();
 
-        $controlGrades = $students->map(function($student) {
-            $mathGrade = $student->grades->firstWhere('subject_id', 1);
-            $scienceGrade = $student->grades->firstWhere('subject_id', 2);
-            $arabicGrade = $student->grades->firstWhere('subject_id', 3);
-            $englishGrade = $student->grades->firstWhere('subject_id', 4);
+        $yearId = AcademicYearService::resolveId($request);
+        $classIdFilter = $request->filled('class_id') && $request->input('class_id') !== 'all' ? (int) $request->input('class_id') : null;
+        $basicSubjectIds = \App\Services\SubjectClassificationService::resolveBasicSubjectIds($classIdFilter, $yearId);
+        $controlSubjects = \App\Models\Subject::whereIn('id', $basicSubjectIds)->orderBy('id')->get();
 
-            $mathVal = $mathGrade ? $mathGrade->final_exam : null;
-            $scienceVal = $scienceGrade ? $scienceGrade->final_exam : null;
-            $arabicVal = $arabicGrade ? $arabicGrade->final_exam : null;
-            $englishVal = $englishGrade ? $englishGrade->final_exam : null;
+        $controlGrades = $students->map(function($student) use ($yearId, $controlSubjects) {
+            $studentBasicIds = \App\Services\SubjectClassificationService::resolveBasicSubjectIds((int) $student->class_id, $yearId);
+            $scores = [];
+            $total = 0;
 
-            $total = ($mathVal ?? 0) + ($scienceVal ?? 0) + ($arabicVal ?? 0) + ($englishVal ?? 0);
+            foreach ($studentBasicIds as $subId) {
+                $g = $student->grades->firstWhere('subject_id', $subId);
+                $val = $g && $g->final_exam !== null ? (float) $g->final_exam : null;
+                $scores[(string) $subId] = $val;
+                $total += ($val ?? 0);
+            }
 
-            return [
+            // التوافق الخلفي مع المفاتيح النصية القديمة مع الاعتماد على الأسماء الفعلية لا المعرفات الثابتة
+            $nameMap = ['math' => 'الرياضيات', 'science' => 'العلوم', 'arabic' => 'اللغة العربية', 'english' => 'اللغة الإنجليزية'];
+            $legacy = [];
+            foreach ($nameMap as $key => $arName) {
+                $sub = $controlSubjects->firstWhere('name_ar', $arName);
+                $legacy[$key] = $sub ? ($scores[(string) $sub->id] ?? null) : null;
+            }
+
+            return array_merge([
                 'id' => $student->id,
                 'student_id' => $student->id,
                 'student' => [
@@ -414,18 +776,21 @@ class GradeController extends Controller implements HasMiddleware
                     'name_en' => $student->name_en,
                 ],
                 'secret_code' => $student->secret_code,
+                'class_id' => $student->class_id,
                 'class_name_ar' => $student->schoolClass ? $student->schoolClass->grade_ar . ' - ' . $student->schoolClass->section_ar : '',
                 'class_name_en' => $student->schoolClass ? $student->schoolClass->grade_en . ' - ' . $student->schoolClass->section_en : '',
-                'math' => $mathVal,
-                'science' => $scienceVal,
-                'arabic' => $arabicVal,
-                'english' => $englishVal,
+                'scores' => $scores,
                 'total' => $total,
-            ];
+            ], $legacy);
         });
 
         return response()->json([
             'success' => true,
+            'control_subjects' => $controlSubjects->map(fn($s) => [
+                'id' => $s->id,
+                'name_ar' => $s->name_ar,
+                'name_en' => $s->name_en,
+            ])->values(),
             'control_grades' => $controlGrades,
             'current_page' => $paginator->currentPage(),
             'last_page' => $paginator->lastPage(),
@@ -440,6 +805,8 @@ class GradeController extends Controller implements HasMiddleware
     public function updateControl(Request $request, string $studentId)
     {
         $request->validate([
+            'scores' => 'sometimes|array',
+            'scores.*' => 'nullable|numeric',
             'math' => 'nullable|numeric',
             'science' => 'nullable|numeric',
             'arabic' => 'nullable|numeric',
@@ -457,13 +824,6 @@ class GradeController extends Controller implements HasMiddleware
             ], 403);
         }
 
-        $subjectsMapping = [
-            'math' => 1,
-            'science' => 2,
-            'arabic' => 3,
-            'english' => 4
-        ];
-
         $yearId = AcademicYearService::resolveId($request);
 
         $lockSvc = app(\App\Services\OperationLockService::class);
@@ -471,27 +831,51 @@ class GradeController extends Controller implements HasMiddleware
             return $lockResp;
         }
 
-        foreach ($subjectsMapping as $inputName => $subId) {
-            if ($request->has($inputName)) {
-                Grade::updateOrCreate(
-                    [
-                        'academic_year_id' => $yearId,
-                        'student_id' => $student->id,
-                        'subject_id' => $subId,
-                        'term' => 1, // Default to Term 1
-                        'month' => 0, // Final Exam indicaiton
-                        'is_control' => true
-                    ],
-                    [
-                        'homework' => 0,
-                        'attendance' => 0,
-                        'behavior' => 0,
-                        'oral' => 0,
-                        'written' => 0,
-                        'final_exam' => $request->$inputName
-                    ]
-                );
+        $allowedBasicIds = \App\Services\SubjectClassificationService::resolveBasicSubjectIds((int) $student->class_id, $yearId);
+        $incomingScores = [];
+
+        if ($request->has('scores') && is_array($request->scores)) {
+            foreach ($request->scores as $subId => $val) {
+                $id = (int) $subId;
+                if (in_array($id, $allowedBasicIds, true)) {
+                    $incomingScores[$id] = $val;
+                }
             }
+        }
+
+        // دعم الحقول النصية القديمة عبر الاسم الفعلي للمادة وليس رقمًا ثابتًا
+        $legacyNameMap = [
+            'math' => 'الرياضيات',
+            'science' => 'العلوم',
+            'arabic' => 'اللغة العربية',
+            'english' => 'اللغة الإنجليزية',
+        ];
+        $subjectsByName = \App\Models\Subject::whereIn('id', $allowedBasicIds)->get()->keyBy('name_ar');
+        foreach ($legacyNameMap as $inputName => $arName) {
+            if ($request->has($inputName) && $subjectsByName->has($arName)) {
+                $incomingScores[$subjectsByName->get($arName)->id] = $request->$inputName;
+            }
+        }
+
+        foreach ($incomingScores as $subId => $val) {
+            Grade::updateOrCreate(
+                [
+                    'academic_year_id' => $yearId,
+                    'student_id' => $student->id,
+                    'subject_id' => $subId,
+                    'term' => 1, // Default to Term 1
+                    'month' => 0, // Final Exam indication
+                    'is_control' => true
+                ],
+                [
+                    'homework' => 0,
+                    'attendance' => 0,
+                    'behavior' => 0,
+                    'oral' => 0,
+                    'written' => 0,
+                    'final_exam' => $val
+                ]
+            );
         }
 
         $student->load('schoolClass');
@@ -503,21 +887,24 @@ class GradeController extends Controller implements HasMiddleware
             $studentIds = $studentsInClass->pluck('id')->toArray();
             $totalStudentsInClass = count($studentIds);
 
-            // 2. Control subjects are exactly 4
-            $subjectIds = [1, 2, 3, 4];
+            // 2. Dynamic basic control subjects for this class and academic year
+            $subjectIds = $allowedBasicIds;
             $totalSubjectsInClass = count($subjectIds);
 
-            // 3. Count existing control grade records
-            $gradesCount = Grade::forAcademicYear($yearId)
-                ->whereIn('student_id', $studentIds)
-                ->whereIn('subject_id', $subjectIds)
-                ->where('term', 1) // Default to term 1
-                ->where('month', 0) // Month 0 for control final exam
-                ->where('is_control', true)
-                ->count();
+            // 3. Count existing control grade records (with non-null final_exam)
+            $gradesCount = $totalSubjectsInClass > 0
+                ? Grade::forAcademicYear($yearId)
+                    ->whereIn('student_id', $studentIds)
+                    ->whereIn('subject_id', $subjectIds)
+                    ->where('term', 1)
+                    ->where('month', 0)
+                    ->where('is_control', true)
+                    ->whereNotNull('final_exam')
+                    ->count()
+                : 0;
 
             // 4. Check if complete
-            if ($gradesCount >= ($totalStudentsInClass * $totalSubjectsInClass)) {
+            if ($totalStudentsInClass > 0 && $totalSubjectsInClass > 0 && $gradesCount >= ($totalStudentsInClass * $totalSubjectsInClass)) {
                 $className = $student->schoolClass ? ($student->schoolClass->grade_ar . ' - ' . $student->schoolClass->section_ar) : 'غير معروف';
                 $notifTitle = "📊 درجات الكنترول جاهزة للمراجعة: {$className}";
                 $notifContent = "تم اكتمال رصد درجات الكنترول النهائي لجميع الطلاب في {$className} (الترم 1). يمكنك مراجعتها واعتمادها الآن.";
@@ -701,8 +1088,9 @@ class GradeController extends Controller implements HasMiddleware
                         'm1' => ['homework' => 0, 'attendance' => 0, 'behavior' => 0, 'oral' => 0, 'written' => 0],
                         'm2' => ['homework' => 0, 'attendance' => 0, 'behavior' => 0, 'oral' => 0, 'written' => 0],
                         'm3' => ['homework' => 0, 'attendance' => 0, 'behavior' => 0, 'oral' => 0, 'written' => 0],
-                        'finalExam' => 0,
+                        'finalExam' => null,
                         'coursework' => null,
+                        'descriptiveGrade' => null,
                         'm1_recorded' => false,
                         'm2_recorded' => false,
                         'm3_recorded' => false,
@@ -723,10 +1111,11 @@ class GradeController extends Controller implements HasMiddleware
                             ];
                             $gradesMap[$termKey][$subjectName][$monthKey . '_recorded'] = true;
                         } else {
-                            // month === 0 means final exam & term coursework
-                            $gradesMap[$termKey][$subjectName]['finalExam'] = (float)$g->final_exam;
+                            // month === 0 means final exam & term coursework / descriptive grade
+                            $gradesMap[$termKey][$subjectName]['finalExam'] = $g->final_exam !== null ? (float)$g->final_exam : null;
                             $gradesMap[$termKey][$subjectName]['coursework'] = $g->coursework !== null ? (float)$g->coursework : null;
-                            $gradesMap[$termKey][$subjectName]['final_recorded'] = true;
+                            $gradesMap[$termKey][$subjectName]['descriptiveGrade'] = $g->descriptive_grade;
+                            $gradesMap[$termKey][$subjectName]['final_recorded'] = $g->final_exam !== null;
                         }
                     }
                 }
@@ -739,10 +1128,16 @@ class GradeController extends Controller implements HasMiddleware
             ];
         }
 
+        $classAssignments = \App\Services\SubjectClassificationService::resolveClassAssignments((int) $classId, $yearId)
+            ->keyBy('name_ar');
+        $descriptivePolicy = \App\Models\SchoolSetting::current()->getDescriptivePolicy();
+
         return response()->json([
-            'success'      => true,
-            'classId'      => (string)$classId,
-            'distribution' => [
+            'success'            => true,
+            'classId'            => (string)$classId,
+            'subjectConfigs'     => $classAssignments,
+            'descriptivePolicy'  => $descriptivePolicy,
+            'distribution'       => [
                 'is_ministerial' => $isMinisterial,
                 'coursework_max' => 20,
                 'final_exam_max' => $isMinisterial ? 80 : 30,
@@ -779,12 +1174,16 @@ class GradeController extends Controller implements HasMiddleware
             $students = Student::where('class_id', $classId)->orderBy('name_ar')->orderBy('id')->get();
         }
 
-        $grades = $students->map(function($student) use ($subjectId, $yearId) {
-            $dbGrades = Grade::forAcademicYear($yearId)
-                ->where('student_id', $student->id)
-                ->where('subject_id', $subjectId)
-                ->where('is_control', false)
-                ->get();
+        $studentIds = $students->pluck('id')->all();
+        $gradesByStudent = Grade::forAcademicYear($yearId)
+            ->whereIn('student_id', $studentIds)
+            ->where('subject_id', $subjectId)
+            ->where('is_control', false)
+            ->get()
+            ->groupBy('student_id');
+
+        $grades = $students->map(function($student) use ($subjectId, $gradesByStudent) {
+            $dbGrades = $gradesByStudent->get($student->id, collect());
 
             $termRecords = [];
             for ($term = 1; $term <= 2; $term++) {
@@ -809,8 +1208,9 @@ class GradeController extends Controller implements HasMiddleware
                     'termIndex' => $term,
                     'months' => $months,
                     'coursework' => ($finalGrade && $finalGrade->coursework !== null) ? (float) $finalGrade->coursework : null,
-                    'finalExam' => $finalGrade ? (float) $finalGrade->final_exam : 0.0,
-                    'isFinalSaved' => $finalGrade != null,
+                    'finalExam' => ($finalGrade && $finalGrade->final_exam !== null) ? (float) $finalGrade->final_exam : null,
+                    'descriptiveGrade' => $finalGrade ? $finalGrade->descriptive_grade : null,
+                    'isFinalSaved' => $finalGrade !== null && ($finalGrade->final_exam !== null || $finalGrade->descriptive_grade !== null),
                 ];
             }
 
@@ -824,10 +1224,21 @@ class GradeController extends Controller implements HasMiddleware
             ];
         });
 
+        $assign = \App\Services\SubjectClassificationService::resolveClassAssignments((int) $classId, $yearId)
+            ->firstWhere('subject_id', (int) $subjectId);
+        $subjObj = \App\Models\Subject::find($subjectId);
+        $subjectType = $assign['subject_type']
+            ?? \App\Services\SubjectClassificationService::normalizeType($subjObj?->default_type);
+        $descriptivePolicy = \App\Models\SchoolSetting::current()->getDescriptivePolicy();
+
         return response()->json([
             'success' => true,
             'classId' => (string) $classId,
             'subjectId' => (string) $subjectId,
+            'subjectType' => $subjectType,
+            'showInGradeSheet' => $assign['show_in_grade_sheet'] ?? ($subjObj?->show_in_grade_sheet ?? true),
+            'showInCertificate' => $assign['show_in_certificate'] ?? ($subjObj?->show_in_certificate ?? true),
+            'descriptivePolicy' => $descriptivePolicy,
             'grades' => $grades,
         ]);
     }
@@ -861,12 +1272,22 @@ class GradeController extends Controller implements HasMiddleware
         }
 
         $students = Student::where('class_id', $classId)->get(['id']);
-        $subjectIds = $request->filled('subject_id')
-            ? [(int) $request->subject_id]
-            : \App\Models\TeacherSubject::where('class_id', $classId)->pluck('subject_id')->unique()->toArray();
+        $assignments = \App\Services\SubjectClassificationService::resolveClassAssignments($classId, $yearId);
+        $basicIds = $assignments->isNotEmpty()
+            ? $assignments->where('subject_type', 'basic')->pluck('subject_id')->map(fn($id) => (int) $id)->values()->all()
+            : \App\Models\Subject::where('default_type', '!=', 'descriptive')->pluck('id')->map(fn($id) => (int) $id)->values()->all();
 
-        if (empty($subjectIds)) {
-            $subjectIds = \App\Models\Subject::pluck('id')->toArray();
+        if ($request->filled('subject_id')) {
+            $reqSubId = (int) $request->subject_id;
+            if (!in_array($reqSubId, $basicIds, true)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'لا يمكن ترحيل محصلة رقمية لمادة تقديرية.',
+                ], 422);
+            }
+            $subjectIds = [$reqSubId];
+        } else {
+            $subjectIds = $basicIds;
         }
 
         $transferredCount = 0;
@@ -911,7 +1332,7 @@ class GradeController extends Controller implements HasMiddleware
                         'oral' => 0,
                         'written' => 0,
                         'coursework' => $coursework,
-                        'final_exam' => 0,
+                        'final_exam' => null,
                     ]);
                 }
 
@@ -945,11 +1366,14 @@ class GradeController extends Controller implements HasMiddleware
             'term' => 'nullable|string|in:term1,term2,1,2',
             'month_name' => 'nullable|string|max:40',
             'passing_score' => 'nullable|numeric|between:1,100',
+            'student_ids' => 'nullable|array',
+            'student_ids.*' => 'integer',
             'excluded_student_ids' => 'nullable|array',
             'excluded_student_ids.*' => 'integer',
             'suspend_incomplete' => 'nullable|boolean',
             'dry_run' => 'nullable|boolean',
             'allow_resend' => 'nullable|boolean',
+            'report_format' => 'nullable|string|in:bilingual_2up,detailed,compact,all_three,term',
         ]);
 
         $user = $request->user();
@@ -971,9 +1395,13 @@ class GradeController extends Controller implements HasMiddleware
         $monthName = trim((string) $request->input('month_name', ''));
         $passingPct = (float) ($request->input('passing_score', 50));
         $excludedIds = array_map('intval', $request->input('excluded_student_ids', []));
+        $explicitStudentIds = $request->has('student_ids') && is_array($request->input('student_ids'))
+            ? array_map('intval', $request->input('student_ids'))
+            : null;
         $suspendIncomplete = $request->boolean('suspend_incomplete', true);
         $dryRun = $request->boolean('dry_run', false);
-        $allowResend = $request->boolean('allow_resend', false);
+        $allowResend = $request->boolean('allow_resend', true);
+        $reportFormat = (string) $request->input('report_format', $isMonthlyScope ? 'bilingual_2up' : 'term');
 
         // 1. In-flight double-click lock (Debounce / In-flight race condition prevention)
         $lockKey = "send_results_lock_{$classId}_{$scope}_{$selectedTermVal}";
@@ -999,9 +1427,9 @@ class GradeController extends Controller implements HasMiddleware
                 $students = Student::where('class_id', $classId)->orderBy('name_ar')->orderBy('id')->get();
             }
 
-            $subjectIds = \App\Models\TeacherSubject::where('class_id', $classId)->pluck('subject_id')->unique()->toArray();
+            $subjectIds = \App\Services\SubjectClassificationService::resolveBasicSubjectIds($classId, $yearId);
             if (empty($subjectIds)) {
-                $subjectIds = \App\Models\Subject::pluck('id')->toArray();
+                $subjectIds = \App\Models\Subject::where('default_type', '!=', 'descriptive')->pluck('id')->toArray();
             }
             $subjectNamesMap = \App\Models\Subject::whereIn('id', $subjectIds)->pluck('name_ar', 'id')->toArray();
 
@@ -1101,7 +1529,7 @@ class GradeController extends Controller implements HasMiddleware
             }
             unset($entryRef);
 
-            $scopeLabel = match ($scope) {
+            $baseScopeLabel = match ($scope) {
                 'm1' => 'نتيجة المحصلة الأولى' . ($monthName !== '' ? " (شهر {$monthName})" : ''),
                 'm2' => 'نتيجة المحصلة الثانية' . ($monthName !== '' ? " (شهر {$monthName})" : ''),
                 'm3' => 'نتيجة المحصلة الثالثة' . ($monthName !== '' ? " (شهر {$monthName})" : ''),
@@ -1110,12 +1538,23 @@ class GradeController extends Controller implements HasMiddleware
                 default => 'النتيجة النهائية للعام الدراسي',
             };
 
-            $notifType = match ($scope) {
+            $baseNotifType = match ($scope) {
                 'm1', 'm2', 'm3' => "grade_published:term{$selectedTermVal}:{$scope}",
                 'term1' => 'grade_published:term1:final',
                 'term2' => 'grade_published:term2:final',
                 default => 'grade_published:yearly',
             };
+
+            $formatsToSend = ($isMonthlyScope && $reportFormat === 'all_three')
+                ? ['bilingual_2up', 'detailed', 'compact']
+                : [$isMonthlyScope ? $reportFormat : 'term'];
+
+            $formatLabels = [
+                'bilingual_2up' => 'الكشف الشهري المعتمد',
+                'detailed' => 'الكشف المفصّل (9 أعمدة)',
+                'compact' => 'الكشف المختصر (4 أعمدة)',
+                'term' => '',
+            ];
 
             $dbSavedCount = 0;
             $fcmAcceptedCount = 0;
@@ -1130,6 +1569,11 @@ class GradeController extends Controller implements HasMiddleware
             foreach ($rankedList as $entry) {
                 $student = $entry['student'];
                 $sid = (int) $student->id;
+
+                // Specific student IDs targeted (if provided)
+                if ($explicitStudentIds !== null && !in_array($sid, $explicitStudentIds, true)) {
+                    continue;
+                }
 
                 // P4-27: Manual exclusion before batch send
                 if (in_array($sid, $excludedIds, true)) {
@@ -1167,36 +1611,11 @@ class GradeController extends Controller implements HasMiddleware
                     continue;
                 }
 
-                // Deduplication check: check if already sent for this academic year & student & scope
-                $existingNotif = \App\Models\Notification::where('academic_year_id', $yearId)
-                    ->where('student_id', $student->id)
-                    ->where('type', $notifType)
-                    ->first();
-
-                if ($existingNotif && !$allowResend) {
-                    $alreadySentCount++;
-                    $recipientDetails[] = [
-                        'student_id' => $sid,
-                        'student_name' => $student->name_ar ?? $student->name ?? '',
-                        'parent_id' => $parentUser->id,
-                        'parent_name' => $parentUser->name ?? '',
-                        'notification_id' => $existingNotif->id,
-                        'status' => 'already_sent',
-                        'details' => 'تم إرسال هذا الإشعار مسبقاً وتخطي التكرار (يمكن تفعيل خيار إعادة الإرسال للتحديث)',
-                    ];
-                    continue;
-                }
-
                 $rank = $entry['rank'];
                 $pct = $entry['percentage'];
                 $pctText = fmod($pct, 1.0) === 0.0 ? (string) (int) $pct : number_format($pct, 1, '.', '');
                 $estimate = self::getGradeEstimate($pct);
                 $statusAr = $entry['passed'] ? 'ناجح' : 'راسب';
-
-                $notifTitle = "{$scopeLabel} — {$student->name_ar}";
-                $notifContent = "السيد ولي أمر الطالب/ـة {$student->name_ar} ({$classLabel}):\n"
-                              . "المجموع: {$entry['total']} / {$maxTotal} | النسبة: {$pctText}% | التقدير: {$estimate} | الترتيب: {$rank} | الحالة: {$statusAr}.";
-
                 $hasToken = \App\Models\UserFcmToken::where('user_id', $parentUser->id)->exists() || !empty($parentUser->fcm_token);
 
                 if ($dryRun) {
@@ -1218,27 +1637,71 @@ class GradeController extends Controller implements HasMiddleware
                     continue;
                 }
 
-                // Real DB insertion using exact valid schema
-                if ($existingNotif && $allowResend) {
-                    $existingNotif->update([
-                        'title' => $notifTitle,
-                        'content' => $notifContent,
-                        'edited_at' => now(),
-                    ]);
-                    $notifId = $existingNotif->id;
-                } else {
-                    $notif = \App\Models\Notification::create([
-                        'academic_year_id' => $yearId,
-                        'title' => $notifTitle,
-                        'content' => $notifContent,
-                        'type' => $notifType,
-                        'source' => \App\Models\Notification::SOURCE_GRADES,
-                        'is_read' => false,
-                        'student_id' => $student->id,
-                        'class_id' => $classId,
-                    ]);
-                    $notifId = $notif->id;
+                $lastNotifId = null;
+                $studentSavedAny = false;
+                foreach ($formatsToSend as $fmt) {
+                    $fmtLabel = $formatLabels[$fmt] ?? '';
+                    $scopeLabel = ($isMonthlyScope && $fmtLabel !== '')
+                        ? "{$baseScopeLabel} [{$fmtLabel}]"
+                        : $baseScopeLabel;
+                    $notifType = ($isMonthlyScope && count($formatsToSend) > 1)
+                        ? "{$baseNotifType}:{$fmt}"
+                        : ($isMonthlyScope ? "{$baseNotifType}:{$fmt}" : $baseNotifType);
+
+                    $existingNotif = \App\Models\Notification::where('academic_year_id', $yearId)
+                        ->where('student_id', $student->id)
+                        ->whereIn('type', count($formatsToSend) > 1 ? [$notifType] : [$notifType, $baseNotifType])
+                        ->first();
+
+                    if ($existingNotif && !$allowResend) {
+                        $alreadySentCount++;
+                        $recipientDetails[] = [
+                            'student_id' => $sid,
+                            'student_name' => $student->name_ar ?? $student->name ?? '',
+                            'parent_id' => $parentUser->id,
+                            'parent_name' => $parentUser->name ?? '',
+                            'notification_id' => $existingNotif->id,
+                            'status' => 'already_sent',
+                            'details' => 'تم إرسال هذا الإشعار مسبقاً وتخطي التكرار',
+                        ];
+                        continue;
+                    }
+
+                    $notifTitle = "{$scopeLabel} — {$student->name_ar}";
+                    $notifContent = "السيد ولي أمر الطالب/ـة {$student->name_ar} ({$classLabel}):\n"
+                                  . "المجموع: {$entry['total']} / {$maxTotal} | النسبة: {$pctText}% | التقدير: {$estimate} | الترتيب: {$rank} | الحالة: {$statusAr}.";
+
+                    if ($existingNotif && $allowResend) {
+                        $existingNotif->update([
+                            'title' => $notifTitle,
+                            'content' => $notifContent,
+                            'type' => $notifType,
+                            'is_read' => false,
+                            'edited_at' => now(),
+                        ]);
+                        $existingNotif->reads()->delete();
+                        $lastNotifId = $existingNotif->id;
+                    } else {
+                        $notif = \App\Models\Notification::create([
+                            'academic_year_id' => $yearId,
+                            'title' => $notifTitle,
+                            'content' => $notifContent,
+                            'type' => $notifType,
+                            'source' => \App\Models\Notification::SOURCE_GRADES,
+                            'is_read' => false,
+                            'student_id' => $student->id,
+                            'class_id' => $classId,
+                        ]);
+                        $lastNotifId = $notif->id;
+                    }
+                    $studentSavedAny = true;
                 }
+
+                if (!$studentSavedAny) {
+                    continue;
+                }
+                $notifId = $lastNotifId;
+                $scopeLabel = $baseScopeLabel;
                 $dbSavedCount++;
 
                 // Real FCM dispatch via FcmService::sendToUser

@@ -55,6 +55,18 @@ export default function SchoolGovernanceHubModal({
     address_ar: '',
     working_days: ['saturday', 'sunday', 'monday', 'tuesday', 'wednesday'],
     periods_per_day: 7,
+    descriptive_policy: {
+      estimates: [
+        { label: 'ممتاز', label_en: 'Excellent', sort_order: 1, is_passing: true },
+        { label: 'جيد جداً', label_en: 'Very Good', sort_order: 2, is_passing: true },
+        { label: 'جيد', label_en: 'Good', sort_order: 3, is_passing: true },
+        { label: 'مقبول', label_en: 'Acceptable', sort_order: 4, is_passing: true },
+        { label: 'ضعيف', label_en: 'Weak', sort_order: 5, is_passing: false },
+      ],
+      affects_promotion: false,
+      require_before_certificate: false,
+      certificate_display_mode: 'inline_table',
+    },
   });
 
   // Tab 2: Holidays
@@ -385,6 +397,132 @@ export default function SchoolGovernanceHubModal({
                       </button>
                     );
                   })}
+                </div>
+              </div>
+
+              {/* Descriptive Subjects Policy */}
+              <div style={{ padding: '12px', borderRadius: '10px', border: `1px solid ${borderColor}`, backgroundColor: darkMode ? 'rgba(255,255,255,0.03)' : '#f8fafc', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{ fontSize: '13px', fontWeight: 800, color: '#2563eb' }}>
+                  {lang === 'ar' ? 'سياسة المواد التقديرية والترحيل والشهادات' : 'Descriptive Subjects Policy'}
+                </div>
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', fontSize: '12.5px' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.descriptive_policy?.affects_promotion)}
+                      onChange={(e) => setSettings((p) => ({
+                        ...p,
+                        descriptive_policy: { ...(p.descriptive_policy || {}), affects_promotion: e.target.checked },
+                      }))}
+                    />
+                    {lang === 'ar' ? 'تؤثر المواد التقديرية في قرار النجاح والترحيل' : 'Affects Promotion'}
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.descriptive_policy?.require_before_certificate)}
+                      onChange={(e) => setSettings((p) => ({
+                        ...p,
+                        descriptive_policy: { ...(p.descriptive_policy || {}), require_before_certificate: e.target.checked },
+                      }))}
+                    />
+                    {lang === 'ar' ? 'اشتراط اكتمال رصد التقديرات قبل الشهادة' : 'Require Before Certificate'}
+                  </label>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                  <label style={{ fontSize: '12px', fontWeight: 700 }}>
+                    {lang === 'ar' ? 'طريقة عرض المواد التقديرية في الشهادة:' : 'Certificate Display Mode:'}
+                  </label>
+                  <select
+                    value={settings.descriptive_policy?.certificate_display_mode || 'inline_table'}
+                    onChange={(e) => setSettings((p) => ({
+                      ...p,
+                      descriptive_policy: { ...(p.descriptive_policy || {}), certificate_display_mode: e.target.value },
+                    }))}
+                    style={{ padding: '6px 10px', borderRadius: '8px', border: `1px solid ${borderColor}`, backgroundColor: bgColor, color: textColor, fontSize: '12.5px' }}
+                  >
+                    <option value="inline_table">{lang === 'ar' ? 'ضمن جدول الشهادة الرئيسي' : 'Inline in Main Table'}</option>
+                    <option value="separate_section">{lang === 'ar' ? 'في قسم مستقل أسفل الشهادة' : 'Separate Section'}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                    <span style={{ fontSize: '12px', fontWeight: 700 }}>
+                      {lang === 'ar' ? 'قائمة التقديرات الوصفية المعتمدة:' : 'Descriptive Estimates:'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSettings((p) => {
+                        const list = Array.isArray(p.descriptive_policy?.estimates) ? p.descriptive_policy.estimates : [];
+                        return {
+                          ...p,
+                          descriptive_policy: {
+                            ...(p.descriptive_policy || {}),
+                            estimates: [...list, { label: '', label_en: '', sort_order: list.length + 1, is_passing: true }],
+                          },
+                        };
+                      })}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '4px 8px', borderRadius: '6px', border: `1px solid ${borderColor}`, backgroundColor: bgColor, color: textColor, fontSize: '11.5px', fontWeight: 700, cursor: 'pointer' }}
+                    >
+                      <Plus size={12} /> {lang === 'ar' ? 'إضافة تقدير' : 'Add Estimate'}
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    {(settings.descriptive_policy?.estimates || []).map((est, idx) => (
+                      <div key={idx} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto auto', gap: '6px', alignItems: 'center' }}>
+                        <input
+                          required
+                          placeholder={lang === 'ar' ? 'التقدير (عربي)' : 'Label (AR)'}
+                          value={est.label || ''}
+                          onChange={(e) => setSettings((p) => {
+                            const next = [...(p.descriptive_policy?.estimates || [])];
+                            next[idx] = { ...next[idx], label: e.target.value };
+                            return { ...p, descriptive_policy: { ...(p.descriptive_policy || {}), estimates: next } };
+                          })}
+                          style={{ padding: '5px 8px', borderRadius: '6px', border: `1px solid ${borderColor}`, backgroundColor: bgColor, color: textColor, fontSize: '12px' }}
+                        />
+                        <input
+                          placeholder={lang === 'ar' ? 'Label (EN)' : 'Label (EN)'}
+                          value={est.label_en || ''}
+                          onChange={(e) => setSettings((p) => {
+                            const next = [...(p.descriptive_policy?.estimates || [])];
+                            next[idx] = { ...next[idx], label_en: e.target.value };
+                            return { ...p, descriptive_policy: { ...(p.descriptive_policy || {}), estimates: next } };
+                          })}
+                          style={{ padding: '5px 8px', borderRadius: '6px', border: `1px solid ${borderColor}`, backgroundColor: bgColor, color: textColor, fontSize: '12px' }}
+                        />
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11.5px', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                          <input
+                            type="checkbox"
+                            checked={est.is_passing !== false}
+                            onChange={(e) => setSettings((p) => {
+                              const next = [...(p.descriptive_policy?.estimates || [])];
+                              next[idx] = { ...next[idx], is_passing: e.target.checked };
+                              return { ...p, descriptive_policy: { ...(p.descriptive_policy || {}), estimates: next } };
+                            })}
+                          />
+                          {lang === 'ar' ? 'ناجح' : 'Passing'}
+                        </label>
+                        {(settings.descriptive_policy?.estimates || []).length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setSettings((p) => {
+                              const next = (p.descriptive_policy?.estimates || []).filter((_, i) => i !== idx)
+                                .map((item, i) => ({ ...item, sort_order: i + 1 }));
+                              return { ...p, descriptive_policy: { ...(p.descriptive_policy || {}), estimates: next } };
+                            })}
+                            style={{ background: 'none', border: 'none', color: '#dc2626', cursor: 'pointer', padding: '4px' }}
+                            title={lang === 'ar' ? 'حذف التقدير' : 'Remove'}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
 

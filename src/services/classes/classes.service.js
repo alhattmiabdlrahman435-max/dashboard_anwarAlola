@@ -17,8 +17,8 @@ export const classesService = {
     return api.delete(`/api/classes/${id}`);
   },
 
-  syncSubjects: (classId, subjects) => {
-    return api.post(`/api/classes/${classId}/subjects`, { subjects });
+  syncSubjects: (classId, subjects, extra = {}) => {
+    return api.post(`/api/classes/${classId}/subjects`, { subjects, ...extra });
   },
 
   exportClasses: () => {

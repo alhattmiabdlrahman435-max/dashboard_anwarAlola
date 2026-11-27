@@ -49,6 +49,15 @@ class SchoolSettingController extends Controller
             'working_days.*' => 'string|in:saturday,sunday,monday,tuesday,wednesday,thursday,friday',
             'periods_per_day' => 'sometimes|required|integer|min:1|max:12',
             'upcoming_policy' => 'sometimes|nullable|array',
+            'descriptive_policy' => 'sometimes|nullable|array',
+            'descriptive_policy.estimates' => 'sometimes|array|min:1',
+            'descriptive_policy.estimates.*.label' => 'required_with:descriptive_policy.estimates|string|max:64',
+            'descriptive_policy.estimates.*.label_en' => 'nullable|string|max:64',
+            'descriptive_policy.estimates.*.sort_order' => 'sometimes|integer|min:1',
+            'descriptive_policy.estimates.*.is_passing' => 'sometimes|boolean',
+            'descriptive_policy.affects_promotion' => 'sometimes|boolean',
+            'descriptive_policy.require_before_certificate' => 'sometimes|boolean',
+            'descriptive_policy.certificate_display_mode' => 'sometimes|in:inline_table,separate_section',
         ]);
 
         if (isset($validated['working_days'])) {
@@ -58,6 +67,12 @@ class SchoolSettingController extends Controller
         }
 
         $settings = SchoolSetting::current();
+        if (array_key_exists('descriptive_policy', $validated)) {
+            $extra = is_array($settings->extra_meta) ? $settings->extra_meta : [];
+            $extra['descriptive_policy'] = array_merge($settings->getDescriptivePolicy(), $validated['descriptive_policy'] ?? []);
+            $validated['extra_meta'] = $extra;
+            unset($validated['descriptive_policy']);
+        }
         $settings->update($validated);
 
         return response()->json([
@@ -89,6 +104,7 @@ class SchoolSettingController extends Controller
             'weekend_days' => $weekend,
             'periods_per_day' => (int) ($settings->periods_per_day ?: 7),
             'upcoming_policy' => $settings->upcoming_policy,
+            'descriptive_policy' => $settings->getDescriptivePolicy(),
         ];
     }
 }

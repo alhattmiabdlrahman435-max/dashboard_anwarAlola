@@ -64,7 +64,15 @@ export default function ClassesTab() {
   const [modalClassSection, setModalClassSection] = useState('أ');
   const [modalClassSectionEn, setModalClassSectionEn] = useState('A');
   const [modalClassSubjects, setModalClassSubjects] = useState([]);
+  const [modalClassSubjectConfigs, setModalClassSubjectConfigs] = useState({});
+  const [modalClassConfirmGrades, setModalClassConfirmGrades] = useState(false);
   const [modalClassBranch, setModalClassBranch] = useState("");
+  const [showClassClassificationModal, setShowClassClassificationModal] = useState(false);
+  const [classClassificationTarget, setClassClassificationTarget] = useState(null);
+  const [classClassificationType, setClassClassificationType] = useState('basic');
+  const [classClassificationSheet, setClassClassificationSheet] = useState(true);
+  const [classClassificationCert, setClassClassificationCert] = useState(true);
+  const [classClassificationConfirmChecked, setClassClassificationConfirmChecked] = useState(false);
 
   // Print Roster Modal States
   const [showPrintModal, setShowPrintModal] = useState(false);
@@ -733,7 +741,10 @@ export default function ClassesTab() {
       })
       .then(data => {
         if (data.success) {
-          return classesService.syncSubjects(numericId, modalClassSubjects)
+          return classesService.syncSubjects(numericId, modalClassSubjects, {
+            subject_configs: modalClassSubjectConfigs,
+            confirm_with_existing_grades: modalClassConfirmGrades,
+          })
           .then(() => {
             setClasses(prev => prev.map(c => {
               if (c.id === selectedClassIdForEdit) {
@@ -759,23 +770,11 @@ export default function ClassesTab() {
           })
           .catch(err => {
             console.error("Error syncing class subjects during update:", err);
-            setClasses(prev => prev.map(c => {
-              if (c.id === selectedClassIdForEdit) {
-                return {
-                  ...c,
-                  name: nameAr,
-                  nameEn: nameEn,
-                  grade: modalClassGrade,
-                  gradeEn: modalClassGradeEn,
-                  section: modalClassSection,
-                  sectionEn: modalClassSectionEn,
-                  subjects: modalClassSubjects,
-                  branch: modalClassBranch
-                };
-              }
-              return c;
-            }));
-            setShowEditClassModal(false);
+            const msg = err?.data?.message || err?.message || (lang === 'ar' ? 'تعذر تحديث تصنيف المواد للفصل.' : 'Failed to sync class subjects.');
+            setFormError(msg);
+            if (err?.data?.requires_grade_confirmation) {
+              setModalClassConfirmGrades(false);
+            }
           });
         } else {
           setFormError(data.message || 'Error');
@@ -1082,6 +1081,8 @@ export default function ClassesTab() {
                         setModalClassSection(cls.section);
                         setModalClassSectionEn(cls.sectionEn || '');
                         setModalClassSubjects(cls.subjects || []);
+                        setModalClassSubjectConfigs(cls.subjectConfigs || {});
+                        setModalClassConfirmGrades(false);
                         setModalClassBranch(cls.branch || "");
                         setShowEditClassModal(true);
                       }}
@@ -1197,24 +1198,75 @@ export default function ClassesTab() {
                   </select>
                 </div>
                 <div className="form-group">
-                  <label className="form-label">{lang === 'ar' ? 'المواد المقررة للفصل' : 'Assigned Subjects'}</label>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', maxHeight: '150px', overflowY: 'auto', border: '1px solid var(--color-border)', padding: '12px', borderRadius: 'var(--radius-input)' }}>
-                    {subjects.map(sub => (
-                      <label key={sub.id} style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer' }}>
-                        <input 
-                          type="checkbox"
-                          checked={modalClassSubjects.includes(sub.name)}
-                          onChange={(e) => {
-                            if (e.target.checked) {
-                              setModalClassSubjects(prev => [...prev, sub.name]);
-                            } else {
-                              setModalClassSubjects(prev => prev.filter(s => s !== sub.name));
-                            }
-                          }}
-                        />
-                        {lang === 'ar' ? sub.name : sub.nameEn}
+                  <label className="form-label">{lang === 'ar' ? 'المواد المقررة للفصل وتصنيفها' : 'Assigned Subjects & Classification'}</label>
+                  {(modalClassConfirmGrades || (formError && formError.includes('درجات'))) && (
+                    <div style={{ padding: '10px 12px', background: '#fffbeb', border: '1px solid #f59e0b', borderRadius: '8px', marginBottom: '8px', fontSize: '12px', color: '#92400e', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      <div style={{ fontWeight: 800 }}>⚠️ {lang === 'ar' ? 'تحذير إداري: المادة تحتوي على درجات مرصودة' : 'Administrative Warning: Existing Grades'}</div>
+                      <span>{formError || (lang === 'ar' ? 'تغيير نوع المادة لا يحوّل الدرجات ولا يحذفها.' : 'Changing type will not convert or delete existing grades.')}</span>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700, cursor: 'pointer' }}>
+                        <input type="checkbox" checked={modalClassConfirmGrades} onChange={(e) => setModalClassConfirmGrades(e.target.checked)} />
+                        {lang === 'ar' ? 'تأكيد إداري: تغيير النوع مع الحفاظ على الدرجات السابقة كما هي' : 'Administrative Confirm: Change type & preserve grades'}
                       </label>
-                    ))}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '220px', overflowY: 'auto', border: '1px solid var(--color-border)', padding: '12px', borderRadius: 'var(--radius-input)' }}>
+                    {subjects.map(sub => {
+                      const isChecked = modalClassSubjects.includes(sub.name);
+                      const cfg = modalClassSubjectConfigs[sub.name] || {
+                        subject_type: sub.defaultType || 'basic',
+                        show_in_grade_sheet: sub.showInGradeSheet !== false,
+                        show_in_certificate: sub.showInCertificate !== false,
+                      };
+                      return (
+                        <div key={sub.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', padding: '4px 6px', borderRadius: '6px', background: isChecked ? '#f8fafc' : 'transparent' }}>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', flex: 1 }}>
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setModalClassSubjects(prev => [...prev, sub.name]);
+                                  setModalClassSubjectConfigs(prev => ({
+                                    ...prev,
+                                    [sub.name]: prev[sub.name] || {
+                                      subject_type: sub.defaultType || 'basic',
+                                      show_in_grade_sheet: sub.showInGradeSheet !== false,
+                                      show_in_certificate: sub.showInCertificate !== false,
+                                    },
+                                  }));
+                                } else {
+                                  setModalClassSubjects(prev => prev.filter(s => s !== sub.name));
+                                }
+                              }}
+                            />
+                            {lang === 'ar' ? sub.name : sub.nameEn}
+                          </label>
+                          {isChecked && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                              <span style={{ fontSize: '11.5px', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: cfg.subject_type === 'descriptive' ? 'rgba(124,58,237,0.12)' : 'rgba(29,78,216,0.12)', color: cfg.subject_type === 'descriptive' ? '#7c3aed' : '#1d4ed8' }}>
+                                {cfg.subject_type === 'descriptive' ? (lang === 'ar' ? 'تقديرية' : 'Descriptive') : (lang === 'ar' ? 'أساسية' : 'Basic')}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn-elevated"
+                                style={{ height: '28px', fontSize: '11px', padding: '0 8px', borderColor: '#f59e0b', color: '#b45309', fontWeight: 700 }}
+                                onClick={() => {
+                                  setFormError('');
+                                  setClassClassificationTarget(sub.name);
+                                  setClassClassificationType(cfg.subject_type || 'basic');
+                                  setClassClassificationSheet(cfg.show_in_grade_sheet !== false);
+                                  setClassClassificationCert(cfg.show_in_certificate !== false);
+                                  setClassClassificationConfirmChecked(false);
+                                  setShowClassClassificationModal(true);
+                                }}
+                              >
+                                ⚖️ {lang === 'ar' ? 'تغيير التصنيف' : 'Change Type'}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -1322,24 +1374,75 @@ export default function ClassesTab() {
                   </select>
                 </div>
                 <div className="form-group">
-                  <label className="form-label">{lang === 'ar' ? 'المواد المقررة للفصل' : 'Assigned Subjects'}</label>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', maxHeight: '150px', overflowY: 'auto', border: '1px solid var(--color-border)', padding: '12px', borderRadius: 'var(--radius-input)' }}>
-                    {subjects.map(sub => (
-                      <label key={sub.id} style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer' }}>
-                        <input 
-                          type="checkbox"
-                          checked={modalClassSubjects.includes(sub.name)}
-                          onChange={(e) => {
-                            if (e.target.checked) {
-                              setModalClassSubjects(prev => [...prev, sub.name]);
-                            } else {
-                              setModalClassSubjects(prev => prev.filter(s => s !== sub.name));
-                            }
-                          }}
-                        />
-                        {lang === 'ar' ? sub.name : sub.nameEn}
+                  <label className="form-label">{lang === 'ar' ? 'المواد المقررة للفصل وتصنيفها' : 'Assigned Subjects & Classification'}</label>
+                  {(modalClassConfirmGrades || (formError && formError.includes('درجات'))) && (
+                    <div style={{ padding: '10px 12px', background: '#fffbeb', border: '1px solid #f59e0b', borderRadius: '8px', marginBottom: '8px', fontSize: '12px', color: '#92400e', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      <div style={{ fontWeight: 800 }}>⚠️ {lang === 'ar' ? 'تحذير إداري: المادة تحتوي على درجات مرصودة' : 'Administrative Warning: Existing Grades'}</div>
+                      <span>{formError || (lang === 'ar' ? 'تغيير نوع المادة لا يحوّل الدرجات ولا يحذفها.' : 'Changing type will not convert or delete existing grades.')}</span>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700, cursor: 'pointer' }}>
+                        <input type="checkbox" checked={modalClassConfirmGrades} onChange={(e) => setModalClassConfirmGrades(e.target.checked)} />
+                        {lang === 'ar' ? 'تأكيد إداري: تغيير النوع مع الحفاظ على الدرجات السابقة كما هي' : 'Administrative Confirm: Change type & preserve grades'}
                       </label>
-                    ))}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '220px', overflowY: 'auto', border: '1px solid var(--color-border)', padding: '12px', borderRadius: 'var(--radius-input)' }}>
+                    {subjects.map(sub => {
+                      const isChecked = modalClassSubjects.includes(sub.name);
+                      const cfg = modalClassSubjectConfigs[sub.name] || {
+                        subject_type: sub.defaultType || 'basic',
+                        show_in_grade_sheet: sub.showInGradeSheet !== false,
+                        show_in_certificate: sub.showInCertificate !== false,
+                      };
+                      return (
+                        <div key={sub.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', padding: '4px 6px', borderRadius: '6px', background: isChecked ? '#f8fafc' : 'transparent' }}>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', flex: 1 }}>
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setModalClassSubjects(prev => [...prev, sub.name]);
+                                  setModalClassSubjectConfigs(prev => ({
+                                    ...prev,
+                                    [sub.name]: prev[sub.name] || {
+                                      subject_type: sub.defaultType || 'basic',
+                                      show_in_grade_sheet: sub.showInGradeSheet !== false,
+                                      show_in_certificate: sub.showInCertificate !== false,
+                                    },
+                                  }));
+                                } else {
+                                  setModalClassSubjects(prev => prev.filter(s => s !== sub.name));
+                                }
+                              }}
+                            />
+                            {lang === 'ar' ? sub.name : sub.nameEn}
+                          </label>
+                          {isChecked && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                              <span style={{ fontSize: '11.5px', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: cfg.subject_type === 'descriptive' ? 'rgba(124,58,237,0.12)' : 'rgba(29,78,216,0.12)', color: cfg.subject_type === 'descriptive' ? '#7c3aed' : '#1d4ed8' }}>
+                                {cfg.subject_type === 'descriptive' ? (lang === 'ar' ? 'تقديرية' : 'Descriptive') : (lang === 'ar' ? 'أساسية' : 'Basic')}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn-elevated"
+                                style={{ height: '28px', fontSize: '11px', padding: '0 8px', borderColor: '#f59e0b', color: '#b45309', fontWeight: 700 }}
+                                onClick={() => {
+                                  setFormError('');
+                                  setClassClassificationTarget(sub.name);
+                                  setClassClassificationType(cfg.subject_type || 'basic');
+                                  setClassClassificationSheet(cfg.show_in_grade_sheet !== false);
+                                  setClassClassificationCert(cfg.show_in_certificate !== false);
+                                  setClassClassificationConfirmChecked(false);
+                                  setShowClassClassificationModal(true);
+                                }}
+                              >
+                                ⚖️ {lang === 'ar' ? 'تغيير التصنيف' : 'Change Type'}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -1350,6 +1453,92 @@ export default function ClassesTab() {
                 </button>
               </footer>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DIALOG: ADMINISTRATIVE CLASS SUBJECT CLASSIFICATION */}
+      {showClassClassificationModal && classClassificationTarget && (
+        <div className="modal-overlay" style={{ zIndex: 2200 }}>
+          <div className="modal-container" style={{ maxWidth: '480px' }}>
+            <header className="modal-header">
+              <h3 className="modal-title">⚖️ {lang === 'ar' ? `إجراء إداري: تصنيف (${classClassificationTarget})` : `Admin: Classify (${classClassificationTarget})`}</h3>
+              <button className="modal-close-btn" onClick={() => setShowClassClassificationModal(false)}>
+                <X size={20} strokeWidth={2.5} />
+              </button>
+            </header>
+            <div className="modal-body">
+              {formError && <div style={{ color: 'var(--color-error)', fontSize: '12.5px', fontWeight: 700, marginBottom: '10px' }}>{formError}</div>}
+              <div style={{ padding: '10px 12px', background: '#fffbeb', border: '1px solid #f59e0b', borderRadius: '8px', marginBottom: '12px', fontSize: '12.5px', color: '#92400e', lineHeight: 1.6 }}>
+                <div style={{ fontWeight: 800, marginBottom: '4px' }}>⚠️ {lang === 'ar' ? 'تحذير إداري مهم' : 'Important Administrative Warning'}</div>
+                {lang === 'ar'
+                  ? 'تغيير تصنيف المادة في هذا الفصل إجراء إداري مستقل؛ لا يحوّل الدرجات الرقمية إلى تقديرات وصفية ولا يحذف أي درجات محفوظة.'
+                  : 'Changing subject type in this class will NOT convert or delete any saved grades.'}
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">{lang === 'ar' ? 'نوع المادة في هذا الفصل' : 'Subject Type in This Class'}</label>
+                <select className="text-field" value={classClassificationType} onChange={(e) => setClassClassificationType(e.target.value)}>
+                  <option value="basic">{lang === 'ar' ? 'مادة أساسية (اختبار ودرجات رقمية)' : 'Basic'}</option>
+                  <option value="descriptive">{lang === 'ar' ? 'مادة تقديرية (تقدير وصفي)' : 'Descriptive'}</option>
+                </select>
+              </div>
+
+              {classClassificationType === 'descriptive' && (
+                <div className="form-group" style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', padding: '10px 12px', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-input)' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={classClassificationSheet} onChange={(e) => setClassClassificationSheet(e.target.checked)} />
+                    {lang === 'ar' ? 'تظهر في كشف الدرجات' : 'Show in Grade Sheet'}
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={classClassificationCert} onChange={(e) => setClassClassificationCert(e.target.checked)} />
+                    {lang === 'ar' ? 'تظهر في الشهادة' : 'Show in Certificate'}
+                  </label>
+                </div>
+              )}
+
+              <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', marginTop: '12px', padding: '10px', borderRadius: '8px', border: '1px solid #d97706', background: '#fef3c7', fontSize: '12.5px', fontWeight: 700, color: '#78350f', cursor: 'pointer' }}>
+                <input type="checkbox" checked={classClassificationConfirmChecked} onChange={(e) => setClassClassificationConfirmChecked(e.target.checked)} style={{ marginTop: '3px' }} />
+                <span>{lang === 'ar' ? 'أؤكد تنفيذ الإجراء الإداري مع الحفاظ على الدرجات السابقة كما هي.' : 'I confirm preserving existing grades.'}</span>
+              </label>
+            </div>
+            <footer className="modal-footer">
+              <button type="button" className="btn-elevated" onClick={() => setShowClassClassificationModal(false)} style={{ height: '44px' }}>{t.cancel}</button>
+              <button
+                type="button"
+                className="btn-filled"
+                style={{ height: '44px', background: '#d97706', opacity: !classClassificationConfirmChecked || isSaving ? 0.65 : 1 }}
+                disabled={!classClassificationConfirmChecked || isSaving}
+                onClick={() => {
+                  const numericId = Number(String(selectedClassIdForEdit).replace("cls-", ""));
+                  const nextConfigs = {
+                    ...modalClassSubjectConfigs,
+                    [classClassificationTarget]: {
+                      subject_type: classClassificationType,
+                      show_in_grade_sheet: classClassificationType === 'descriptive' ? classClassificationSheet : true,
+                      show_in_certificate: classClassificationType === 'descriptive' ? classClassificationCert : true,
+                    },
+                  };
+                  setIsSaving(true);
+                  classesService.syncSubjects(numericId, modalClassSubjects, {
+                    subject_configs: nextConfigs,
+                    confirm_with_existing_grades: true,
+                  }).then(() => {
+                    setModalClassSubjectConfigs(nextConfigs);
+                    fetchClasses(true);
+                    setShowClassClassificationModal(false);
+                    setToastMessage(lang === 'ar' ? 'تم تنفيذ الإجراء الإداري لتغيير تصنيف المادة في الفصل.' : 'Class subject classification updated.');
+                    setTimeout(() => setToastMessage(''), 3500);
+                  }).catch((err) => {
+                    setFormError(err?.data?.message || err?.message || (lang === 'ar' ? 'تعذر تحديث التصنيف' : 'Failed'));
+                  }).finally(() => {
+                    setIsSaving(false);
+                  });
+                }}
+              >
+                {isSaving ? '...' : (lang === 'ar' ? 'تأكيد تغيير التصنيف' : 'Confirm Change')}
+              </button>
+            </footer>
           </div>
         </div>
       )}

@@ -16,6 +16,8 @@ import {
 } from '../../utils/gradesHelper';
 import GradeInput from './GradeInput';
 
+const DESCRIPTIVE_OPTIONS = ['ممتاز', 'جيد جداً', 'جيد', 'مقبول', 'ضعيف'];
+
 // Helper for Arabic grade estimate (using unified 90/80/65/50 scale)
 const getGradeEstimate = (total, max = 100) => {
   if (total === null || total === undefined || total === 0) return '-';
@@ -81,16 +83,40 @@ const ClassView = memo(function ClassView({ selectedClass, classPeriod, classSub
   const dist = useMemo(() => getGradeDistribution(selectedClass), [selectedClass]);
   const yearlyMaxPerSubj = dist.isMinisterial ? 200 : 100;
 
-  // Dynamic list of real subjects associated with selectedClass
+  const subjectConfigs = useMemo(() => targetClassObj?.subjectConfigs || {}, [targetClassObj]);
+  const subjectDefaultTypeMap = useMemo(() => {
+    const map = {};
+    (subjects || []).forEach((s) => {
+      const ar = s.name || s.name_ar;
+      if (ar) map[ar] = s.default_type || s.defaultType || 'basic';
+    });
+    return map;
+  }, [subjects]);
+  const isDescriptiveSubject = useCallback(
+    (subName) => {
+      const cfg = subjectConfigs[subName];
+      if (cfg?.subject_type) {
+        if (cfg.is_custom_type) return cfg.subject_type === 'descriptive';
+        if (cfg.subject_type === 'descriptive') return true;
+      }
+      return subjectDefaultTypeMap[subName] === 'descriptive';
+    },
+    [subjectConfigs, subjectDefaultTypeMap]
+  );
+
+  // Dynamic list of official subjects associated with selectedClass (excluding descriptive subjects hidden from grade sheet)
   const classSubjectsList = useMemo(() => {
     if (targetClassObj && Array.isArray(targetClassObj.subjects) && targetClassObj.subjects.length > 0) {
-      return targetClassObj.subjects;
+      return targetClassObj.subjects.filter((subName) => {
+        const cfg = subjectConfigs[subName];
+        return cfg?.subject_type !== 'descriptive' || cfg?.show_in_grade_sheet !== false;
+      });
     }
     if (Array.isArray(subjects) && subjects.length > 0) {
       return subjects.map(s => s.name || s.name_ar).filter(Boolean);
     }
     return [];
-  }, [targetClassObj, subjects]);
+  }, [targetClassObj, subjects, subjectConfigs]);
 
   const handleDetailedGradeChange = useCallback((studentId, subject, term, monthKey, field, val) => {
     handleDetailedGradeChangeContext(studentId, subject, term, monthKey, field, val, students, subjects);
@@ -237,9 +263,10 @@ const ClassView = memo(function ClassView({ selectedClass, classPeriod, classSub
                   );
                 }
 
+                const basicSubjectsInSheet = classSubjectsList.filter(s => !isDescriptiveSubject(s));
                 const subjectSums = {};
                 const subjectPassCounts = {};
-                classSubjectsList.forEach(s => { 
+                basicSubjectsInSheet.forEach(s => { 
                   subjectSums[s] = 0; 
                   subjectPassCounts[s] = 0;
                 });
@@ -252,21 +279,38 @@ const ClassView = memo(function ClassView({ selectedClass, classPeriod, classSub
                   : classPeriod === 'yearlyTotal'
                     ? yearlyMaxPerSubj
                     : dist.termMax;
-                const maxTotal = classSubjectsList.length * maxPerSubj;
+                const maxTotal = Math.max(1, basicSubjectsInSheet.length) * maxPerSubj;
                 const passThreshold = maxPerSubj * 0.5;
 
                 const rows = classStudents.map((s, index) => {
-                  const subjectVals = classSubjectsList.map(subj => {
+                  let rowSum = 0;
+                  const subjectCells = classSubjectsList.map((subj, vIdx) => {
+                    if (isDescriptiveSubject(subj)) {
+                      const sData = getStudentDetailedGrades(s.id, subj, selectedGradeTerm) || {};
+                      const desc = sData.descriptiveGrade;
+                      return (
+                        <td key={vIdx} style={{ fontWeight: 700, color: desc ? '#065f46' : '#94a3b8', backgroundColor: '#f8fafc' }}>
+                          {desc || 'لم يُرصد'}
+                        </td>
+                      );
+                    }
                     const val = roundGrade(getSubjectPeriodGradeLocal(s.id, subj, selectedGradeTerm, classPeriod));
+                    rowSum += val;
                     subjectSums[subj] = (subjectSums[subj] || 0) + val;
                     if (val >= passThreshold) {
                       subjectPassCounts[subj] = (subjectPassCounts[subj] || 0) + 1;
                     }
-                    return val;
+                    return (
+                      <td key={vIdx} style={{ color: val < passThreshold ? '#b91c1c' : 'inherit' }}>
+                        {val}
+                      </td>
+                    );
                   });
 
-                  const rowSum = roundGrade(subjectVals.reduce((acc, v) => acc + v, 0));
-                  const percentVal = maxTotal > 0 ? roundOneDecimal(Math.min(100, (rowSum / maxTotal) * 100)) : 0;
+                  rowSum = roundGrade(rowSum);
+                  const percentVal = basicSubjectsInSheet.length > 0 && maxTotal > 0
+                    ? roundOneDecimal(Math.min(100, (rowSum / maxTotal) * 100))
+                    : 0;
                   
                   overallTotalSum += rowSum;
                   overallPercentageSum += percentVal;
@@ -276,9 +320,7 @@ const ClassView = memo(function ClassView({ selectedClass, classPeriod, classSub
                     <tr key={s.id}>
                       <td className="sticky-col-1">{index + 1}</td>
                       <td className="sticky-col-2" style={{ textAlign: 'right', fontWeight: 'bold' }}>{lang === 'ar' ? s.name : (s.nameEn || s.name)}</td>
-                      {subjectVals.map((val, vIdx) => (
-                        <td key={vIdx} style={{ color: val < passThreshold ? '#b91c1c' : 'inherit' }}>{val}</td>
-                      ))}
+                      {subjectCells}
                       <td style={{ fontWeight: 'bold', backgroundColor: 'var(--color-bg-container, #f8fafc)' }}>
                         {rowSum}
                       </td>
@@ -305,7 +347,7 @@ const ClassView = memo(function ClassView({ selectedClass, classPeriod, classSub
                       </td>
                       {classSubjectsList.map((subj, idx) => (
                         <td key={idx} style={{ color: 'var(--color-primary)' }}>
-                          {subjectSums[subj] || 0}
+                          {isDescriptiveSubject(subj) ? '—' : (subjectSums[subj] || 0)}
                         </td>
                       ))}
                       <td style={{ color: 'var(--color-primary)', fontWeight: 'bold' }}>{overallTotalSum}</td>
@@ -319,6 +361,9 @@ const ClassView = memo(function ClassView({ selectedClass, classPeriod, classSub
                         {lang === 'ar' ? `متوسط درجات الفصل (من ${maxPerSubj}):` : 'Class Average:'}
                       </td>
                       {classSubjectsList.map((subj, idx) => {
+                        if (isDescriptiveSubject(subj)) {
+                          return <td key={idx} style={{ color: '#94a3b8' }}>—</td>;
+                        }
                         const avg = parseFloat(((subjectSums[subj] || 0) / count).toFixed(1));
                         return (
                           <td key={idx} style={{ color: 'var(--color-primary)' }}>
@@ -337,6 +382,9 @@ const ClassView = memo(function ClassView({ selectedClass, classPeriod, classSub
                         {lang === 'ar' ? 'نسبة النجاح بالمادة (≥ 50%):' : 'Subject Pass Rate %:'}
                       </td>
                       {classSubjectsList.map((subj, idx) => {
+                        if (isDescriptiveSubject(subj)) {
+                          return <td key={idx} style={{ color: '#94a3b8' }}>—</td>;
+                        }
                         const pRate = parseFloat((((subjectPassCounts[subj] || 0) / count) * 100).toFixed(0));
                         return (
                           <td key={idx} style={{ color: pRate >= 70 ? 'var(--color-success)' : pRate >= 50 ? '#d97706' : '#b91c1c' }}>
@@ -403,6 +451,31 @@ const ClassView = memo(function ClassView({ selectedClass, classPeriod, classSub
                   return classSubjectsList.map((subj, subIdx) => {
                     const sData = getStudentDetailedGrades(s.id, subj, selectedGradeTerm);
                     const subjectLabel = subj;
+                    const isDesc = isDescriptiveSubject(subj);
+
+                    if (isDesc) {
+                      const descSpan = (classPeriod === 'm1' || classPeriod === 'm2' || classPeriod === 'm3') ? 6 : 3;
+                      return (
+                        <tr key={`${s.id}-${subj}`} style={{ borderBottom: subIdx === classSubjectsList.length - 1 ? '2px solid var(--color-border)' : '1px solid var(--color-border-light)', backgroundColor: '#f8fafc' }}>
+                          <td className="sticky-col-1" style={{ verticalAlign: 'middle', fontWeight: 'bold' }}>{sIdx + 1}</td>
+                          <td className="sticky-col-2" style={{ verticalAlign: 'middle', fontWeight: 'bold', textAlign: 'right' }}>{lang === 'ar' ? s.name : (s.nameEn || s.name)}</td>
+                          <td style={{ fontWeight: '700', backgroundColor: '#e2e8f0' }}>{subjectLabel} <span style={{ fontSize: '11px', color: '#475569' }}>(تقديرية)</span></td>
+                          <td colSpan={descSpan} style={{ textAlign: 'center', padding: '6px' }}>
+                            <select
+                              value={sData?.descriptiveGrade || ''}
+                              disabled={!canAction('detailedGrades', 'update')}
+                              onChange={(e) => handleDetailedGradeChange(s.id, subj, selectedGradeTerm, 'descriptiveGrade', 'descriptiveGrade', e.target.value)}
+                              style={{ padding: '5px 14px', borderRadius: '8px', border: '1px solid #cbd5e1', fontWeight: 800, color: sData?.descriptiveGrade ? '#065f46' : '#64748b', background: '#ffffff', minWidth: '150px', textAlign: 'center' }}
+                            >
+                              <option value="">— لم يُرصد —</option>
+                              {DESCRIPTIVE_OPTIONS.map((opt) => (
+                                <option key={opt} value={opt}>{opt}</option>
+                              ))}
+                            </select>
+                          </td>
+                        </tr>
+                      );
+                    }
 
                     if (classPeriod === 'm1' || classPeriod === 'm2' || classPeriod === 'm3') {
                       const mData = sData[classPeriod] || {};
@@ -514,7 +587,7 @@ const ClassView = memo(function ClassView({ selectedClass, classPeriod, classSub
                 });
 
                 const count = classStudents.length;
-                const averageRows = classSubjectsList.map((subj) => {
+                const averageRows = classSubjectsList.filter((subj) => !isDescriptiveSubject(subj)).map((subj) => {
                   const subjectLabel = subj;
                   let hwSum = 0, attSum = 0, behSum = 0, oralSum = 0, wrtSum = 0, monthTotSum = 0;
                   let avgSum = 0, finalSum = 0, termTotSum = 0;
@@ -611,6 +684,56 @@ const ClassView = memo(function ClassView({ selectedClass, classPeriod, classSub
               })()}
             </tbody>
           </table>
+        ) : isDescriptiveSubject(classSubject) ? (
+            <div>
+              <div style={{ padding: '10px 14px', marginBottom: '10px', borderRadius: '8px', background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1e3a8a', fontWeight: 700, fontSize: '13px' }}>
+                ℹ️ مادة تقديرية — يُرصد لها تقدير وصفي فقط ولا تُعرض لها حقول درجات رقمية ولا تدخل في المجموع أو النسبة.
+              </div>
+              <table className="control-grade-table">
+                <thead>
+                  <tr>
+                    <th className="sticky-col-1" style={{ width: '50px' }}>#</th>
+                    <th className="sticky-col-2" style={{ textAlign: 'right' }}>{lang === 'ar' ? 'اسم الطالب' : 'Student Name'}</th>
+                    <th style={{ width: '120px' }}>{lang === 'ar' ? 'رقم القيد' : 'Code'}</th>
+                    <th>{lang === 'ar' ? 'التقدير الوصفي المعتمد' : 'Descriptive Assessment'}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {classStudents.length === 0 ? (
+                    <tr>
+                      <td colSpan="4" style={{ textAlign: 'center', padding: '32px 20px', color: 'var(--color-text-secondary)' }}>
+                        {lang === 'ar' ? `لا يوجد طلاب مسجلين في ${selectedClass}` : `No students registered in ${selectedClass}`}
+                      </td>
+                    </tr>
+                  ) : (
+                    classStudents.map((s, index) => {
+                      const sData = getStudentDetailedGrades(s.id, classSubject, selectedGradeTerm) || {};
+                      const curDesc = sData.descriptiveGrade || '';
+                      return (
+                        <tr key={s.id}>
+                          <td className="sticky-col-1">{index + 1}</td>
+                          <td className="sticky-col-2" style={{ textAlign: 'right', fontWeight: 'bold' }}>{lang === 'ar' ? s.name : (s.nameEn || s.name)}</td>
+                          <td style={{ color: 'var(--color-text-secondary)', fontSize: '12px' }}>{s.student_code || s.id}</td>
+                          <td style={{ textAlign: 'center' }}>
+                            <select
+                              value={curDesc}
+                              disabled={!canAction('detailedGrades', 'update')}
+                              onChange={(e) => handleDetailedGradeChange(s.id, classSubject, selectedGradeTerm, 'descriptiveGrade', 'descriptiveGrade', e.target.value)}
+                              style={{ padding: '6px 18px', borderRadius: '8px', border: '1px solid #cbd5e1', fontWeight: 800, color: curDesc ? '#065f46' : '#64748b', background: '#ffffff', minWidth: '170px', textAlign: 'center' }}
+                            >
+                              <option value="">— لم يُرصد —</option>
+                              {DESCRIPTIVE_OPTIONS.map((opt) => (
+                                <option key={opt} value={opt}>{opt}</option>
+                              ))}
+                            </select>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
         ) : (
             <table className="control-grade-table">
               <thead>

@@ -909,17 +909,35 @@ class TeacherController extends Controller implements HasMiddleware
         $user = $request->user();
         $yearId = \App\Services\AcademicYearService::resolveId($request);
         
-        $subjectIds = TeacherSubject::forAcademicYear($yearId)
+        $assignments = TeacherSubject::forAcademicYear($yearId)
+            ->with('subject')
             ->where('teacher_id', $user->id)
             ->where('class_id', $classId)
-            ->pluck('subject_id')
-            ->unique();
-            
-        $subjects = \App\Models\Subject::whereIn('id', $subjectIds)->get();
+            ->get()
+            ->filter(fn ($ts) => $ts->subject !== null)
+            ->unique('subject_id')
+            ->values();
+
+        $descriptivePolicy = \App\Models\SchoolSetting::current()->getDescriptivePolicy();
+
+        $subjects = $assignments->map(function ($ts) {
+            $sub = $ts->subject;
+            $type = \App\Services\SubjectClassificationService::normalizeType($ts->subject_type ?: $sub->default_type);
+            return [
+                'id' => $sub->id,
+                'name_ar' => $sub->name_ar,
+                'name_en' => $sub->name_en,
+                'default_type' => \App\Services\SubjectClassificationService::normalizeType($sub->default_type),
+                'subject_type' => $type,
+                'show_in_grade_sheet' => $type === 'basic' ? true : (bool) $ts->show_in_grade_sheet,
+                'show_in_certificate' => $type === 'basic' ? true : (bool) $ts->show_in_certificate,
+            ];
+        });
 
         return response()->json([
             'success' => true,
-            'subjects' => $subjects
+            'descriptive_policy' => $descriptivePolicy,
+            'subjects' => $subjects,
         ]);
     }
 

@@ -121,6 +121,15 @@ class FinanceController extends Controller implements HasMiddleware
         $student = Student::with(['payments' => fn($q) => $q->forAcademicYear()])->findOrFail($studentId);
 
         $user = $request->user();
+        if ($user && $user->role === 'parent') {
+            if ((int) $student->parent_id !== (int) $user->id && (int) ($student->parentUser?->id ?? 0) !== (int) $user->id) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'غير مصرح لك باستعراض الحساب المالي لطالب غير مرتبط بحسابك.',
+                ], 403);
+            }
+        }
+
         $scopedClassIds = PermissionService::getScopedClassIds($user, 'finance');
         if ($scopedClassIds !== null && !in_array($student->class_id, $scopedClassIds)) {
             return response()->json([

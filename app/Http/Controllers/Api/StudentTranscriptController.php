@@ -92,6 +92,10 @@ class StudentTranscriptController extends Controller
                 ->where('is_control', false)
                 ->get();
 
+            $yearAssignments = $cls
+                ? \App\Services\SubjectClassificationService::resolveClassAssignments((int) $cls->id, $yr->id)->keyBy('subject_id')
+                : collect();
+
             $subjectIds = $grades->pluck('subject_id')->unique()->values();
             $subjectRows = [];
             $grandSum = 0.0;
@@ -99,7 +103,13 @@ class StudentTranscriptController extends Controller
 
             foreach ($subjectIds as $subId) {
                 $subj = $subjectsById->get($subId);
+                $assign = $yearAssignments->get((int) $subId);
+                $subjType = $assign['subject_type']
+                    ?? \App\Services\SubjectClassificationService::normalizeType($subj?->default_type);
+                $isDescriptive = $subjType === \App\Models\Subject::TYPE_DESCRIPTIVE;
+
                 $termTotals = [1 => null, 2 => null];
+                $termDescriptive = [1 => null, 2 => null];
 
                 foreach ([1, 2] as $tVal) {
                     $subGrades = $grades->where('subject_id', $subId)->where('term', $tVal);
@@ -107,6 +117,10 @@ class StudentTranscriptController extends Controller
                         continue;
                     }
                     $finalRec = $subGrades->where('month', 0)->first();
+                    if ($isDescriptive) {
+                        $termDescriptive[$tVal] = $finalRec?->descriptive_grade;
+                        continue;
+                    }
                     if ($finalRec && $finalRec->coursework !== null) {
                         $cw = (float) $finalRec->coursework;
                     } else {
@@ -122,15 +136,16 @@ class StudentTranscriptController extends Controller
                     $grandMax += 50.0;
                 }
 
-                $subjMax = ($termTotals[1] !== null ? 50 : 0) + ($termTotals[2] !== null ? 50 : 0);
-                $subjTotal = ($termTotals[1] ?? 0) + ($termTotals[2] ?? 0);
+                $subjMax = $isDescriptive ? 0 : (($termTotals[1] !== null ? 50 : 0) + ($termTotals[2] !== null ? 50 : 0));
+                $subjTotal = $isDescriptive ? null : round(($termTotals[1] ?? 0) + ($termTotals[2] ?? 0), 2);
 
                 $subjectRows[] = [
                     'subject_id' => $subId,
                     'subject_name' => $subj ? ($subj->name_ar ?? $subj->name ?? "مادة #{$subId}") : "مادة #{$subId}",
-                    'term1' => $termTotals[1],
-                    'term2' => $termTotals[2],
-                    'total' => round($subjTotal, 2),
+                    'subject_type' => $subjType,
+                    'term1' => $isDescriptive ? $termDescriptive[1] : $termTotals[1],
+                    'term2' => $isDescriptive ? $termDescriptive[2] : $termTotals[2],
+                    'total' => $subjTotal,
                     'max' => $subjMax,
                 ];
             }

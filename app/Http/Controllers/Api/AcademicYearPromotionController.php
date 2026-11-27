@@ -39,12 +39,12 @@ class AcademicYearPromotionController extends Controller
         $subjectPassPct = (float) ($request->input('subject_pass_score', $passingPct));
         $maxSuppSubjects = (int) ($request->input('max_supplementary_subjects', 2));
 
-        $orderedIds = ArchiveController::orderedClassIds();
-        $classesQuery = SchoolClass::query();
+        $orderedIds = array_map('intval', ArchiveController::orderedClassIds());
+        $allClasses = SchoolClass::query()->get(['id', 'grade_ar', 'section_ar', 'branch']);
         if (!empty($orderedIds)) {
-            $classesQuery->orderByRaw('FIELD(id, ' . implode(',', array_map('intval', $orderedIds)) . ')');
+            $orderMap = array_flip($orderedIds);
+            $allClasses = $allClasses->sortBy(fn ($cls) => $orderMap[$cls->id] ?? PHP_INT_MAX)->values();
         }
-        $allClasses = $classesQuery->get(['id', 'grade_ar', 'section_ar', 'branch']);
 
         // Build ordered unique grades list to find the next grade for any class
         $orderedGrades = [];
@@ -115,11 +115,42 @@ class AcademicYearPromotionController extends Controller
 
             $percentage = null;
             $failedSubjects = [];
+            $hasIncompleteBasic = false;
+            $classAssignments = $sourceClassId
+                ? \App\Services\SubjectClassificationService::resolveClassAssignments((int) $sourceClassId, $fromYearId)->keyBy('subject_id')
+                : collect();
+            $descriptivePolicy = \App\Models\SchoolSetting::current()->getDescriptivePolicy();
+            $passingEstimates = collect($descriptivePolicy['estimates'] ?? [])
+                ->filter(fn ($e) => !empty($e['is_passing']))
+                ->pluck('label')
+                ->all();
+
             if ($grades->isNotEmpty()) {
                 $subjectIds = $grades->pluck('subject_id')->unique();
                 $sumTotal = 0.0;
                 $gradedTermSlots = 0;
                 foreach ($subjectIds as $subId) {
+                    $assign = $classAssignments->get((int) $subId);
+                    $subjType = $assign['subject_type']
+                        ?? \App\Services\SubjectClassificationService::normalizeType($subjectsById->get($subId)?->default_type);
+
+                    if ($subjType === \App\Models\Subject::TYPE_DESCRIPTIVE) {
+                        if (!empty($descriptivePolicy['affects_promotion'])) {
+                            $descRow = $grades->where('subject_id', $subId)->where('month', 0)->sortByDesc('term')->first();
+                            $descVal = $descRow?->descriptive_grade;
+                            if ($descVal !== null && $descVal !== '' && !empty($passingEstimates) && !in_array($descVal, $passingEstimates, true)) {
+                                $subjObj = $subjectsById->get($subId);
+                                $failedSubjects[] = [
+                                    'subject_id' => $subId,
+                                    'subject_name' => $subjObj ? ($subjObj->name_ar ?? $subjObj->name ?? "مادة #{$subId}") : "مادة #{$subId}",
+                                    'subject_type' => 'descriptive',
+                                    'descriptive_grade' => $descVal,
+                                ];
+                            }
+                        }
+                        continue;
+                    }
+
                     $subjSum = 0.0;
                     $subjSlots = 0;
                     $secondRound = null;
@@ -128,9 +159,12 @@ class AcademicYearPromotionController extends Controller
                         if ($subGrades->isEmpty()) {
                             continue;
                         }
+                        $finalRec = $subGrades->where('month', 0)->first();
+                        if (!$finalRec || $finalRec->final_exam === null) {
+                            $hasIncompleteBasic = true;
+                        }
                         $gradedTermSlots++;
                         $subjSlots++;
-                        $finalRec = $subGrades->where('month', 0)->first();
                         if ($finalRec && $finalRec->second_round_score !== null) {
                             $secondRound = (float) $finalRec->second_round_score;
                         }
@@ -155,6 +189,7 @@ class AcademicYearPromotionController extends Controller
                             $failedSubjects[] = [
                                 'subject_id' => $subId,
                                 'subject_name' => $subjObj ? ($subjObj->name_ar ?? $subjObj->name ?? "مادة #{$subId}") : "مادة #{$subId}",
+                                'subject_type' => 'basic',
                                 'score' => round($effectiveSubjScore, 2),
                                 'max' => $subjMax,
                                 'percentage' => $subjPct,
@@ -177,6 +212,9 @@ class AcademicYearPromotionController extends Controller
             if (!$student->is_active || ($enr && $enr->status === 'withdrawn')) {
                 $recommendedAction = 'withdraw';
                 $recommendedClassId = null;
+            } elseif ($hasIncompleteBasic) {
+                $recommendedAction = 'incomplete';
+                $recommendedClassId = $sourceClassId;
             } elseif (count($failedSubjects) > 0 && count($failedSubjects) <= $maxSuppSubjects && ($percentage === null || $percentage >= ($passingPct - 15))) {
                 $recommendedAction = 'supplementary';
                 $recommendedClassId = $nextClassId ?? $sourceClassId;

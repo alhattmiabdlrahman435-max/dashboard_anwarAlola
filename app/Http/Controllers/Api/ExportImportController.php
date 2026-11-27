@@ -341,8 +341,8 @@ class ExportImportController extends Controller
             if ((int)$r->month === 0) {
                 $participation = 0;
                 $homework = 0;
-                $exam = $r->final_exam !== null ? (float)$r->final_exam : 0;
-                $total = $exam;
+                $exam = $r->final_exam !== null ? (float)$r->final_exam : '';
+                $total = $r->final_exam !== null ? (float)$r->final_exam : '';
             } else {
                 $participation = (float)$r->attendance + (float)$r->behavior + (float)$r->oral;
                 $homework = (float)$r->homework + (float)$r->written;

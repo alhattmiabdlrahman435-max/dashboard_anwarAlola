@@ -38,6 +38,30 @@ class SchoolSetting extends Model
     public const DEFAULT_WORKING_DAYS = ['saturday', 'sunday', 'monday', 'tuesday', 'wednesday'];
     public const DEFAULT_WEEKEND_DAYS = ['thursday', 'friday'];
 
+    public const DEFAULT_DESCRIPTIVE_POLICY = [
+        'estimates' => [
+            ['label' => 'ممتاز', 'label_en' => 'Excellent', 'sort_order' => 1, 'is_passing' => true],
+            ['label' => 'جيد جداً', 'label_en' => 'Very Good', 'sort_order' => 2, 'is_passing' => true],
+            ['label' => 'جيد', 'label_en' => 'Good', 'sort_order' => 3, 'is_passing' => true],
+            ['label' => 'مقبول', 'label_en' => 'Acceptable', 'sort_order' => 4, 'is_passing' => true],
+            ['label' => 'ضعيف', 'label_en' => 'Weak', 'sort_order' => 5, 'is_passing' => false],
+        ],
+        'affects_promotion' => false,
+        'require_before_certificate' => false,
+        'certificate_display_mode' => 'inline_table',
+    ];
+
+    /**
+     * Return the merged descriptive-subject school policy with safe defaults.
+     */
+    public function getDescriptivePolicy(): array
+    {
+        $extra = is_array($this->extra_meta) ? $this->extra_meta : [];
+        $saved = is_array($extra['descriptive_policy'] ?? null) ? $extra['descriptive_policy'] : [];
+
+        return array_merge(self::DEFAULT_DESCRIPTIVE_POLICY, $saved);
+    }
+
     public static function current(): self
     {
         $row = static::query()->orderBy('id')->first();

@@ -12,6 +12,12 @@ class TeacherSubject extends Model
     protected $table = 'teacher_subjects';
     protected $guarded = [];
 
+    protected $casts = [
+        'is_custom_type' => 'boolean',
+        'show_in_grade_sheet' => 'boolean',
+        'show_in_certificate' => 'boolean',
+    ];
+
     public function teacher()
     {
         return $this->belongsTo(User::class, 'teacher_id');

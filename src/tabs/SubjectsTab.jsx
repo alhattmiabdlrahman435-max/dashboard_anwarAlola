@@ -37,6 +37,7 @@ export default function SubjectsTab() {
   // Modals visibility
   const [showSubjectModal, setShowSubjectModal] = useState(false);
   const [showEditSubjectModal, setShowEditSubjectModal] = useState(false);
+  const [showClassificationModal, setShowClassificationModal] = useState(false);
   const [showSubjectDetailsModal, setShowSubjectDetailsModal] = useState(false);
   const [selectedSubjectForDetails, setSelectedSubjectForDetails] = useState(null);
   const [selectedSubjectIdForEdit, setSelectedSubjectIdForEdit] = useState(null);
@@ -45,6 +46,13 @@ export default function SubjectsTab() {
   const [modalSubjectNameAr, setModalSubjectNameAr] = useState('');
   const [modalSubjectNameEn, setModalSubjectNameEn] = useState('');
   const [modalSubjectClasses, setModalSubjectClasses] = useState([]);
+  const [modalSubjectDefaultType, setModalSubjectDefaultType] = useState('basic');
+  const [modalShowInGradeSheet, setModalShowInGradeSheet] = useState(true);
+  const [modalShowInCertificate, setModalShowInCertificate] = useState(true);
+  const [modalApplyScope, setModalApplyScope] = useState('new_only');
+  const [modalForceOverrideCustom, setModalForceOverrideCustom] = useState(false);
+  const [modalRequiresGradeConfirm, setModalRequiresGradeConfirm] = useState(false);
+  const [modalAdminConfirmChecked, setModalAdminConfirmChecked] = useState(false);
 
   // CRUD Handlers
   const handleAddSubject = (e) => {
@@ -65,7 +73,10 @@ export default function SubjectsTab() {
 
     subjectsService.createSubject({
       name_ar: modalSubjectNameAr.trim(),
-      name_en: modalSubjectNameEn.trim()
+      name_en: modalSubjectNameEn.trim(),
+      default_type: modalSubjectDefaultType,
+      show_in_grade_sheet: modalSubjectDefaultType === 'descriptive' ? modalShowInGradeSheet : true,
+      show_in_certificate: modalSubjectDefaultType === 'descriptive' ? modalShowInCertificate : true,
     })
     .then(data => {
       if (data.success && data.subject) {
@@ -98,8 +109,7 @@ export default function SubjectsTab() {
     });
   };
 
-  const handleEditSubject = (e) => {
-    e.preventDefault();
+  const submitEditSubject = (confirmExistingGrades = false) => {
     setFormError('');
     if (!modalSubjectNameAr.trim() || !modalSubjectNameEn.trim()) {
       setFormError(t.emptyError);
@@ -115,10 +125,13 @@ export default function SubjectsTab() {
 
     subjectsService.updateSubject(dbSubjectId, {
       name_ar: modalSubjectNameAr.trim(),
-      name_en: modalSubjectNameEn.trim()
+      name_en: modalSubjectNameEn.trim(),
+      show_in_grade_sheet: targetSub.defaultType === 'descriptive' ? modalShowInGradeSheet : true,
+      show_in_certificate: targetSub.defaultType === 'descriptive' ? modalShowInCertificate : true,
     })
     .then(data => {
       if (data.success) {
+        setModalRequiresGradeConfirm(false);
         subjectsService.syncClasses(dbSubjectId, modalSubjectClasses)
         .then(() => {
           if (token) {
@@ -143,7 +156,62 @@ export default function SubjectsTab() {
     })
     .catch(err => {
       console.error("Error updating subject:", err);
-      setFormError(lang === 'ar' ? 'حدث خطأ أثناء تعديل المادة' : 'Error editing subject');
+      const msg = err?.data?.message || err?.message || (lang === 'ar' ? 'حدث خطأ أثناء تعديل المادة' : 'Error editing subject');
+      setFormError(msg);
+      if (err?.data?.requires_grade_confirmation) {
+        setModalRequiresGradeConfirm(true);
+      }
+      setIsSaving(false);
+    });
+  };
+
+  const handleEditSubject = (e) => {
+    e.preventDefault();
+    submitEditSubject(false);
+  };
+
+  const handleAdministrativeClassificationSubmit = (e) => {
+    e.preventDefault();
+    setFormError('');
+    const targetSub = subjects.find(s => s.id === selectedSubjectIdForEdit);
+    if (!targetSub) return;
+    if (!modalAdminConfirmChecked) {
+      setFormError(lang === 'ar'
+        ? 'يرجى تأكيد الإقرار الإداري قبل تغيير تصنيف المادة.'
+        : 'Please confirm the administrative acknowledgement first.');
+      return;
+    }
+
+    setIsSaving(true);
+    const dbSubjectId = Number(String(selectedSubjectIdForEdit).replace('sub-', ''));
+    const token = localStorage.getItem('auth_token');
+
+    subjectsService.updateSubject(dbSubjectId, {
+      default_type: modalSubjectDefaultType,
+      show_in_grade_sheet: modalSubjectDefaultType === 'descriptive' ? modalShowInGradeSheet : true,
+      show_in_certificate: modalSubjectDefaultType === 'descriptive' ? modalShowInCertificate : true,
+      apply_scope: modalApplyScope,
+      force_override_custom: modalForceOverrideCustom,
+      confirm_with_existing_grades: true,
+    })
+    .then(data => {
+      if (data.success) {
+        if (token) {
+          fetchSubjects(token);
+          fetchClasses(token);
+        }
+        setShowClassificationModal(false);
+        setModalAdminConfirmChecked(false);
+        setToastMessage(lang === 'ar' ? 'تم تنفيذ الإجراء الإداري لتغيير تصنيف المادة مع الحفاظ على الدرجات.' : 'Subject classification updated safely.');
+        setTimeout(() => setToastMessage(''), 3500);
+      } else {
+        setFormError(data.message || 'Error');
+      }
+    })
+    .catch(err => {
+      setFormError(err?.data?.message || err?.message || (lang === 'ar' ? 'تعذر تغيير تصنيف المادة' : 'Failed to change subject classification'));
+    })
+    .finally(() => {
       setIsSaving(false);
     });
   };
@@ -266,9 +334,21 @@ export default function SubjectsTab() {
                   📚
                 </div>
                 <div className="subject-card-header-info">
-                  <h4 className="title-large" style={{ margin: 0, fontWeight: '700' }}>
-                    {lang === 'ar' ? sub.name : sub.nameEn}
-                  </h4>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <h4 className="title-large" style={{ margin: 0, fontWeight: '700' }}>
+                      {lang === 'ar' ? sub.name : sub.nameEn}
+                    </h4>
+                    <span style={{
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      padding: '2px 8px',
+                      borderRadius: '999px',
+                      background: sub.defaultType === 'descriptive' ? '#fef3c7' : '#dbeafe',
+                      color: sub.defaultType === 'descriptive' ? '#92400e' : '#1e40af',
+                    }}>
+                      {sub.defaultType === 'descriptive' ? (lang === 'ar' ? 'تقديرية' : 'Descriptive') : (lang === 'ar' ? 'أساسية' : 'Basic')}
+                    </span>
+                  </div>
                   <span style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
                     {lang === 'ar' ? `الرمز: ${sub.code || sub.id}` : `Code: ${sub.code || sub.id}`}
                   </span>
@@ -338,9 +418,15 @@ export default function SubjectsTab() {
                       style={{ flex: 1, padding: '8px 4px', fontSize: '12px' }}
                       onClick={() => {
                         setFormError('');
+                        setModalRequiresGradeConfirm(false);
                         setSelectedSubjectIdForEdit(sub.id);
                         setModalSubjectNameAr(sub.name);
                         setModalSubjectNameEn(sub.nameEn || '');
+                        setModalSubjectDefaultType(sub.defaultType || 'basic');
+                        setModalShowInGradeSheet(sub.showInGradeSheet !== false);
+                        setModalShowInCertificate(sub.showInCertificate !== false);
+                        setModalApplyScope('new_only');
+                        setModalForceOverrideCustom(false);
                         setModalSubjectClasses(classes.filter(c => c.subjects.includes(sub.name)).map(c => c.name));
                         setShowEditSubjectModal(true);
                       }}
@@ -404,6 +490,25 @@ export default function SubjectsTab() {
                     required
                   />
                 </div>
+                <div className="form-group">
+                  <label className="form-label">{lang === 'ar' ? 'النوع الافتراضي للمادة' : 'Default Subject Type'}</label>
+                  <select className="text-field" value={modalSubjectDefaultType} onChange={(e) => setModalSubjectDefaultType(e.target.value)}>
+                    <option value="basic">{lang === 'ar' ? 'مادة أساسية (اختبار ودرجات رقمية)' : 'Basic Subject'}</option>
+                    <option value="descriptive">{lang === 'ar' ? 'مادة تقديرية (تقدير وصفي)' : 'Descriptive Subject'}</option>
+                  </select>
+                </div>
+                {modalSubjectDefaultType === 'descriptive' && (
+                  <div className="form-group" style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', padding: '10px 12px', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-input)' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={modalShowInGradeSheet} onChange={(e) => setModalShowInGradeSheet(e.target.checked)} />
+                      {lang === 'ar' ? 'تظهر في كشف الدرجات' : 'Show in Grade Sheet'}
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={modalShowInCertificate} onChange={(e) => setModalShowInCertificate(e.target.checked)} />
+                      {lang === 'ar' ? 'تظهر في الشهادة' : 'Show in Certificate'}
+                    </label>
+                  </div>
+                )}
                 <div className="form-group">
                   <label className="form-label">{lang === 'ar' ? 'الفصول المدرسية للمادة' : 'Classes Studying This Subject'}</label>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', maxHeight: '150px', overflowY: 'auto', border: '1px solid var(--color-border)', padding: '12px', borderRadius: 'var(--radius-input)' }}>
@@ -474,6 +579,43 @@ export default function SubjectsTab() {
                     required
                   />
                 </div>
+                <div className="form-group" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', padding: '10px 12px', background: '#f8fafc', borderRadius: 'var(--radius-input)', border: '1px solid var(--color-border)' }}>
+                  <div>
+                    <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
+                      {lang === 'ar' ? 'تصنيف المادة الحالي:' : 'Current Subject Classification:'}
+                    </div>
+                    <div style={{ fontSize: '13.5px', fontWeight: 800, color: modalSubjectDefaultType === 'descriptive' ? '#7c3aed' : '#1d4ed8', marginTop: '2px' }}>
+                      {modalSubjectDefaultType === 'descriptive'
+                        ? (lang === 'ar' ? 'مادة تقديرية (تقدير وصفي)' : 'Descriptive Subject')
+                        : (lang === 'ar' ? 'مادة أساسية (اختبار ودرجات رقمية)' : 'Basic Subject')}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-elevated"
+                    style={{ fontSize: '12px', padding: '7px 12px', borderColor: '#f59e0b', color: '#b45309', fontWeight: 700 }}
+                    onClick={() => {
+                      setFormError('');
+                      setModalAdminConfirmChecked(false);
+                      setShowEditSubjectModal(false);
+                      setShowClassificationModal(true);
+                    }}
+                  >
+                    ⚖️ {lang === 'ar' ? 'إجراء إداري: تغيير التصنيف' : 'Admin: Change Classification'}
+                  </button>
+                </div>
+                {modalSubjectDefaultType === 'descriptive' && (
+                  <div className="form-group" style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', padding: '10px 12px', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-input)' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={modalShowInGradeSheet} onChange={(e) => setModalShowInGradeSheet(e.target.checked)} />
+                      {lang === 'ar' ? 'تظهر في كشف الدرجات' : 'Show in Grade Sheet'}
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={modalShowInCertificate} onChange={(e) => setModalShowInCertificate(e.target.checked)} />
+                      {lang === 'ar' ? 'تظهر في الشهادة' : 'Show in Certificate'}
+                    </label>
+                  </div>
+                )}
                 <div className="form-group">
                   <label className="form-label">{lang === 'ar' ? 'الفصول المدرسية للمادة' : 'Classes Studying This Subject'}</label>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', maxHeight: '150px', overflowY: 'auto', border: '1px solid var(--color-border)', padding: '12px', borderRadius: 'var(--radius-input)' }}>
@@ -500,6 +642,75 @@ export default function SubjectsTab() {
                 <button type="button" className="btn-elevated" onClick={() => setShowEditSubjectModal(false)} style={{ height: '48px' }} disabled={isSaving}>{t.cancel}</button>
                 <button type="submit" className="btn-filled" style={{ height: '48px', opacity: isSaving ? 0.7 : 1 }} disabled={isSaving}>
                   {isSaving ? (lang === 'ar' ? 'جاري الحفظ...' : 'Saving...') : t.submit}
+                </button>
+              </footer>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DIALOG: ADMINISTRATIVE SUBJECT CLASSIFICATION CHANGE */}
+      {showClassificationModal && (
+        <div className="modal-overlay">
+          <div className="modal-container" style={{ maxWidth: '520px' }}>
+            <header className="modal-header">
+              <h3 className="modal-title">⚖️ {lang === 'ar' ? `إجراء إداري: تغيير تصنيف المادة (${modalSubjectNameAr})` : `Admin Action: Change Classification (${modalSubjectNameEn})`}</h3>
+              <button className="modal-close-btn" onClick={() => setShowClassificationModal(false)}>
+                <X size={20} strokeWidth={2.5} />
+              </button>
+            </header>
+            <form onSubmit={handleAdministrativeClassificationSubmit}>
+              <div className="modal-body">
+                {formError && <div style={{ color: 'var(--color-error)', fontSize: '13px', marginBottom: '12px', fontWeight: 'bold' }}>{formError}</div>}
+
+                <div style={{ padding: '12px', background: '#fffbeb', border: '1px solid #f59e0b', borderRadius: 'var(--radius-input)', marginBottom: '14px', fontSize: '12.5px', color: '#92400e', lineHeight: 1.6 }}>
+                  <div style={{ fontWeight: 800, marginBottom: '4px' }}>⚠️ {lang === 'ar' ? 'تحذير إداري مهم' : 'Important Administrative Warning'}</div>
+                  {lang === 'ar'
+                    ? 'تغيير تصنيف المادة بين (أساسية ↔ تقديرية) إجراء إداري مستقل؛ لا يحوّل الدرجات الرقمية إلى تقديرات وصفية ولا يحذف أي درجات محفوظة للطلاب.'
+                    : 'Changing classification does NOT convert numeric grades to descriptive estimates or delete any saved student grades.'}
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">{lang === 'ar' ? 'التصنيف الجديد للمادة' : 'New Classification'}</label>
+                  <select className="text-field" value={modalSubjectDefaultType} onChange={(e) => setModalSubjectDefaultType(e.target.value)}>
+                    <option value="basic">{lang === 'ar' ? 'مادة أساسية (اختبار ودرجات رقمية)' : 'Basic Subject'}</option>
+                    <option value="descriptive">{lang === 'ar' ? 'مادة تقديرية (تقدير وصفي)' : 'Descriptive Subject'}</option>
+                  </select>
+                </div>
+
+                <div className="form-group" style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: 'var(--radius-input)', border: '1px solid var(--color-border)' }}>
+                  <label className="form-label" style={{ marginBottom: '6px' }}>{lang === 'ar' ? 'نطاق تطبيق التغيير:' : 'Scope:'}</label>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '13px' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                      <input type="radio" name="adminApplyScope" value="new_only" checked={modalApplyScope === 'new_only'} onChange={() => setModalApplyScope('new_only')} />
+                      {lang === 'ar' ? 'تطبيق على الإسنادات الجديدة فقط' : 'Apply to new assignments only'}
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                      <input type="radio" name="adminApplyScope" value="current_year" checked={modalApplyScope === 'current_year'} onChange={() => setModalApplyScope('current_year')} />
+                      {lang === 'ar' ? 'تطبيق على إسنادات العام الدراسي الحالي' : 'Apply to current academic year assignments'}
+                    </label>
+                    {modalApplyScope === 'current_year' && (
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginInlineStart: '20px', fontSize: '12px', color: 'var(--color-text-secondary)', cursor: 'pointer' }}>
+                        <input type="checkbox" checked={modalForceOverrideCustom} onChange={(e) => setModalForceOverrideCustom(e.target.checked)} />
+                        {lang === 'ar' ? 'تجاوز التخصيصات الفردية في الفصول (إجباري)' : 'Override custom class settings'}
+                      </label>
+                    )}
+                  </div>
+                </div>
+
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', marginTop: '12px', padding: '10px', borderRadius: '8px', border: '1px solid #d97706', background: '#fef3c7', fontSize: '12.5px', fontWeight: 700, color: '#78350f', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={modalAdminConfirmChecked} onChange={(e) => setModalAdminConfirmChecked(e.target.checked)} style={{ marginTop: '3px' }} />
+                  <span>
+                    {lang === 'ar'
+                      ? 'أؤكد تنفيذ هذا الإجراء الإداري مع علمي بأن الدرجات الحالية لن تُحذف ولن تُحوّل تلقائيًا.'
+                      : 'I confirm this administrative action knowing existing grades will be preserved as-is.'}
+                  </span>
+                </label>
+              </div>
+              <footer className="modal-footer">
+                <button type="button" className="btn-elevated" onClick={() => setShowClassificationModal(false)} style={{ height: '48px' }} disabled={isSaving}>{t.cancel}</button>
+                <button type="submit" className="btn-filled" style={{ height: '48px', background: '#d97706', opacity: isSaving || !modalAdminConfirmChecked ? 0.65 : 1 }} disabled={isSaving || !modalAdminConfirmChecked}>
+                  {isSaving ? (lang === 'ar' ? 'جاري التنفيذ...' : 'Applying...') : (lang === 'ar' ? 'تأكيد تغيير التصنيف' : 'Confirm Classification Change')}
                 </button>
               </footer>
             </form>

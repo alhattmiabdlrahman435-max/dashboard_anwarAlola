@@ -72,29 +72,25 @@ class DashboardController extends Controller
         $collectionRate = $totalRequired > 0 ? round(($totalPaid / $totalRequired) * 100) : 0;
         $paidStudentsCount = (clone $paymentsQuery)->distinct()->count('student_id');
 
-        // Subject averages (from control grades: month = 0, is_control = true)
+        // Subject averages (from control grades: month = 0, is_control = true) for dynamic basic subjects
         $subjectAverages = [];
-        $subjects = [
-            'math' => 1,
-            'science' => 2,
-            'arabic' => 3,
-            'english' => 4,
-        ];
-        foreach ($subjects as $name => $id) {
+        $basicSubjectIds = \App\Services\SubjectClassificationService::resolveBasicSubjectIds(null, null);
+        $basicSubjects = \App\Models\Subject::whereIn('id', $basicSubjectIds)->orderBy('id')->get();
+        foreach ($basicSubjects as $subj) {
             $gradesQ = \App\Models\Grade::forAcademicYear()
                 ->where('is_control', true)
                 ->where('month', 0)
-                ->where('subject_id', $id);
+                ->where('subject_id', $subj->id);
             if ($scopedStudentIds !== null) {
                 $gradesQ->whereIn('student_id', $scopedStudentIds);
             }
             $avg = $gradesQ->avg('final_exam') ?? 0;
-            $subjectAverages[$name] = round($avg);
+            $subjectAverages[$subj->name_ar] = round($avg);
         }
 
-        // Top 3 performing students in control grades
-        $topStudentsQuery = Student::with(['schoolClass', 'grades' => function($q) {
-            $q->forAcademicYear()->where('is_control', true)->where('month', 0);
+        // Top 3 performing students in control grades (computed dynamically from basic subjects)
+        $topStudentsQuery = Student::with(['schoolClass', 'grades' => function($q) use ($basicSubjectIds) {
+            $q->forAcademicYear()->where('is_control', true)->where('month', 0)->whereIn('subject_id', $basicSubjectIds);
         }]);
         if ($scopedClassIds !== null) {
             $topStudentsQuery->whereIn('class_id', $scopedClassIds);
@@ -102,13 +98,11 @@ class DashboardController extends Controller
         $topStudentsRaw = $topStudentsQuery->get();
 
         $topStudents = $topStudentsRaw->map(function($student) {
-            $grades = $student->grades;
-            $mathVal = $grades->firstWhere('subject_id', 1)?->final_exam;
-            $scienceVal = $grades->firstWhere('subject_id', 2)?->final_exam;
-            $arabicVal = $grades->firstWhere('subject_id', 3)?->final_exam;
-            $englishVal = $grades->firstWhere('subject_id', 4)?->final_exam;
-
-            $vals = array_filter([$mathVal, $scienceVal, $arabicVal, $englishVal], fn($v) => !is_null($v));
+            $vals = $student->grades
+                ->pluck('final_exam')
+                ->filter(fn($v) => !is_null($v))
+                ->map(fn($v) => (float) $v)
+                ->all();
             $average = count($vals) > 0 ? round(array_sum($vals) / count($vals)) : 0;
 
             return [

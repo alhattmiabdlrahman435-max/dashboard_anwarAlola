@@ -32,12 +32,21 @@ class SubjectController extends Controller implements HasMiddleware
 
     public function store(Request $request)
     {
-        $request->validate([
+        $validated = $request->validate([
             'name_ar' => 'required|string',
             'name_en' => 'required|string',
+            'default_type' => 'nullable|in:basic,descriptive',
+            'show_in_grade_sheet' => 'nullable|boolean',
+            'show_in_certificate' => 'nullable|boolean',
         ]);
 
-        $subject = Subject::create($request->all());
+        $subject = Subject::create([
+            'name_ar' => $validated['name_ar'],
+            'name_en' => $validated['name_en'],
+            'default_type' => $validated['default_type'] ?? Subject::TYPE_BASIC,
+            'show_in_grade_sheet' => $validated['show_in_grade_sheet'] ?? true,
+            'show_in_certificate' => $validated['show_in_certificate'] ?? true,
+        ]);
 
         return response()->json([
             'success' => true,
@@ -62,12 +71,51 @@ class SubjectController extends Controller implements HasMiddleware
             return response()->json(['success' => false, 'message' => 'المادة الدراسية غير موجودة'], 404);
         }
 
-        $subject->update($request->all());
+        $validated = $request->validate([
+            'name_ar' => 'sometimes|required|string',
+            'name_en' => 'sometimes|required|string',
+            'default_type' => 'sometimes|in:basic,descriptive',
+            'show_in_grade_sheet' => 'sometimes|boolean',
+            'show_in_certificate' => 'sometimes|boolean',
+            'apply_scope' => 'sometimes|in:new_only,current_year',
+            'force_override_custom' => 'sometimes|boolean',
+            'confirm_with_existing_grades' => 'sometimes|boolean',
+        ]);
+
+        $yearId = \App\Services\AcademicYearService::resolveId($request);
+        $meta = ['updated_assignments' => 0, 'preserved_custom_count' => 0];
+
+        if (isset($validated['default_type'])) {
+            $scope = $validated['apply_scope'] ?? 'new_only';
+            $result = \App\Services\SubjectClassificationService::applyDefaultTypeChange(
+                $subject,
+                $validated['default_type'],
+                $scope,
+                $yearId,
+                (bool) ($validated['force_override_custom'] ?? false),
+                (bool) ($validated['confirm_with_existing_grades'] ?? false)
+            );
+            if (!$result['success']) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $result['message'],
+                    'requires_grade_confirmation' => $result['requires_grade_confirmation'] ?? false,
+                ], $result['status'] ?? 422);
+            }
+            $meta = [
+                'updated_assignments' => $result['updated_assignments'] ?? 0,
+                'preserved_custom_count' => $result['preserved_custom_count'] ?? 0,
+            ];
+        }
+
+        $subject->fill(collect($validated)->only(['name_ar', 'name_en', 'show_in_grade_sheet', 'show_in_certificate'])->all());
+        $subject->save();
 
         return response()->json([
             'success' => true,
             'message' => 'تم تحديث المادة الدراسية بنجاح',
-            'subject' => $subject
+            'subject' => $subject->fresh(),
+            'classification_sync' => $meta,
         ]);
     }
 
@@ -136,6 +184,10 @@ class SubjectController extends Controller implements HasMiddleware
                     'class_id' => $clsId,
                     'subject_id' => $subject->id,
                     'teacher_id' => $tId,
+                    'subject_type' => $subject->default_type ?: \App\Models\Subject::TYPE_BASIC,
+                    'is_custom_type' => false,
+                    'show_in_grade_sheet' => $subject->show_in_grade_sheet ?? true,
+                    'show_in_certificate' => $subject->show_in_certificate ?? true,
                 ]);
             }
         }
