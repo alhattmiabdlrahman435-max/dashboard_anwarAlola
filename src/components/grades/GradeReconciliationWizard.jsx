@@ -1,7 +1,6 @@
 import React, { useState, useRef, useMemo } from 'react';
 import { api } from '../../services/api';
 import {
-  FileSpreadsheet,
   Download,
   Upload,
   CheckCircle2,
@@ -12,21 +11,46 @@ import {
   Info,
   ChevronRight,
   ChevronLeft,
-  Link2,
   Unlink,
   Search,
-  Filter,
   Check,
-  Edit2,
-  Trash2,
   Layers,
-  ArrowRight,
   Eye,
-  HelpCircle,
   UserCheck,
-  UserX,
-  Users
+  UserX
 } from 'lucide-react';
+
+const MONTHLY_COMPONENTS = [
+  { key: 'homework', labelAr: 'الواجب', shortAr: 'واجب', labelEn: 'H.W', max: 15, color: '#0f766e' },
+  { key: 'attendance', labelAr: 'المواظبة', shortAr: 'مواظبة', labelEn: 'Att', max: 15, color: '#0369a1' },
+  { key: 'behavior', labelAr: 'السلوك', shortAr: 'سلوك', labelEn: 'Conduct', max: 10, color: '#7c3aed' },
+  { key: 'oral', labelAr: 'الشفهي', shortAr: 'شفهي', labelEn: 'Oral', max: 10, color: '#b45309' },
+  { key: 'written', labelAr: 'التحريري', shortAr: 'تحريري', labelEn: 'Written', max: 50, color: '#1d4ed8' },
+];
+
+const MONTH_OPTIONS = [
+  { value: 1, labelAr: 'المحصلة الأولى (الشهر 1)', labelEn: 'Month 1 Assessment' },
+  { value: 2, labelAr: 'المحصلة الثانية (الشهر 2)', labelEn: 'Month 2 Assessment' },
+  { value: 3, labelAr: 'المحصلة الثالثة (الشهر 3)', labelEn: 'Month 3 Assessment' },
+];
+
+const toExcelColLetter = (colIndex) => {
+  if (!colIndex || colIndex < 1) return '—';
+  let n = Number(colIndex);
+  let s = '';
+  while (n > 0) {
+    const mod = (n - 1) % 26;
+    s = String.fromCharCode(65 + mod) + s;
+    n = Math.floor((n - mod) / 26);
+  }
+  return s;
+};
+
+const resolveInitialMonth = (period) => {
+  if (period === 'm2' || period === 2 || period === '2') return 2;
+  if (period === 'm3' || period === 3 || period === '3') return 3;
+  return 1;
+};
 
 export default function GradeReconciliationWizard({
   isOpen,
@@ -34,6 +58,7 @@ export default function GradeReconciliationWizard({
   selectedClassId,
   selectedClassName,
   selectedTerm = 'term1',
+  selectedPeriod = 'm1',
   lang = 'ar',
   onImportSuccess
 }) {
@@ -51,11 +76,18 @@ export default function GradeReconciliationWizard({
   const [selectedSheet, setSelectedSheet] = useState('');
   const fileInputRef = useRef(null);
 
-  // Step 2 State: Column & Subject Mapping
+  // Step 2 State: Template Format, Column & Subject Mapping
+  const [templateType, setTemplateType] = useState('final'); // 'final' | 'monthly'
+  const [targetMonth, setTargetMonth] = useState(() => resolveInitialMonth(selectedPeriod));
+  const [finalExamMax, setFinalExamMax] = useState(30);
   const [headerRowInfo, setHeaderRowInfo] = useState(null);
+  const [subHeaderRowInfo, setSubHeaderRowInfo] = useState(null);
+  const [dataStartRowInfo, setDataStartRowInfo] = useState(null);
   const [nameCol, setNameCol] = useState(3);
   const [codeCol, setCodeCol] = useState(null);
   const [idCol, setIdCol] = useState(null);
+  const [detectedClassLabel, setDetectedClassLabel] = useState(null);
+  const [detectedMonthName, setDetectedMonthName] = useState(null);
   const [subjectMappings, setSubjectMappings] = useState([]);
   const [availableSubjects, setAvailableSubjects] = useState([]);
   const [sampleRows, setSampleRows] = useState([]);
@@ -65,7 +97,6 @@ export default function GradeReconciliationWizard({
   const [reconciledRows, setReconciledRows] = useState([]);
   const [missingClassStudents, setMissingClassStudents] = useState([]);
   const [allClassStudents, setAllClassStudents] = useState([]);
-  const [reconSummary, setReconSummary] = useState(null);
   const [reconFilter, setReconFilter] = useState('all'); // 'all' | 'matched' | 'unmatched' | 'excluded' | 'missing'
   const [reconSearch, setReconSearch] = useState('');
   const [activeStudentLinkModal, setActiveStudentLinkModal] = useState(null); // row_id being linked
@@ -78,18 +109,19 @@ export default function GradeReconciliationWizard({
   const termLabel = termNumeric === 1
     ? (lang === 'ar' ? 'الفصل الدراسي الأول' : 'Term 1')
     : (lang === 'ar' ? 'الفصل الدراسي الثاني' : 'Term 2');
+  const activeMonthLabel = MONTH_OPTIONS.find(m => m.value === targetMonth)?.[lang === 'ar' ? 'labelAr' : 'labelEn'] || '';
 
   // ==========================================
   // HANDLERS FOR STEP 1: UPLOAD & INSPECT
   // ==========================================
-  const handleExportTemplate = async () => {
+  const handleExportTemplate = async (tplType = 'final') => {
     if (!selectedClassId) {
       alert(lang === 'ar' ? 'يرجى تحديد الشعبة أولاً' : 'Please select a class first');
       return;
     }
     try {
       setIsExporting(true);
-      const res = await api.get(`/api/grades/excel/template?class_id=${selectedClassId}&term=${termNumeric}`);
+      const res = await api.get(`/api/grades/excel/template?class_id=${selectedClassId}&term=${termNumeric}&template_type=${tplType}&month=${targetMonth}`);
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
         alert(errJson.message || (lang === 'ar' ? 'فشل تصدير القالب' : 'Failed to export template'));
@@ -100,7 +132,9 @@ export default function GradeReconciliationWizard({
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `قالب_رصد_درجات_${selectedClassName || 'شعبة'}_فصل_${termNumeric}.xlsx`;
+      a.download = tplType === 'monthly'
+        ? `قالب_محصلة_${targetMonth}_${selectedClassName || 'شعبة'}_فصل_${termNumeric}.xlsx`
+        : `قالب_رصد_درجات_${selectedClassName || 'شعبة'}_فصل_${termNumeric}.xlsx`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -146,11 +180,14 @@ export default function GradeReconciliationWizard({
 
       setFileToken(res.file_token);
       setAvailableSheets(res.sheets || []);
-      setSelectedSheet(res.recommended_sheet || res.sheets?.[0] || '');
+      const targetSheet = res.recommended_sheet || res.sheets?.[0] || '';
+      setSelectedSheet(targetSheet);
 
       // Automatically proceed to fetch mappings for the recommended sheet
-      await fetchColumnMappings(res.file_token, res.recommended_sheet || res.sheets?.[0]);
-      setCurrentStep(2);
+      const mappedOk = await fetchColumnMappings(res.file_token, targetSheet, 'auto');
+      if (mappedOk) {
+        setCurrentStep(2);
+      }
     } catch (err) {
       console.error(err);
       setErrorMessage(err.message || (lang === 'ar' ? 'حدث خطأ في الاتصال' : 'Connection error'));
@@ -162,7 +199,7 @@ export default function GradeReconciliationWizard({
   // ==========================================
   // HANDLERS FOR STEP 2: COLUMN & SUBJECT MAPPING
   // ==========================================
-  const fetchColumnMappings = async (tokenToUse, sheetToUse) => {
+  const fetchColumnMappings = async (tokenToUse, sheetToUse, overrideType = 'auto') => {
     try {
       setIsLoading(true);
       setErrorMessage('');
@@ -171,25 +208,33 @@ export default function GradeReconciliationWizard({
         file_token: tokenToUse || fileToken,
         sheet_name: sheetToUse || selectedSheet,
         class_id: selectedClassId,
-        term: termNumeric
+        term: termNumeric,
+        template_type: overrideType
       });
 
       if (!res.success) {
         setErrorMessage(res.message || (lang === 'ar' ? 'فشل استخراج الأعمدة' : 'Failed to map columns'));
-        setIsLoading(false);
-        return;
+        return false;
       }
 
+      setTemplateType(res.template_type || 'final');
+      setFinalExamMax(res.final_exam_max || 30);
       setHeaderRowInfo(res.header_row);
+      setSubHeaderRowInfo(res.sub_header_row);
+      setDataStartRowInfo(res.data_start_row);
       setNameCol(res.name_col);
       setCodeCol(res.code_col);
       setIdCol(res.id_col);
+      setDetectedClassLabel(res.detected_class_label || null);
+      setDetectedMonthName(res.detected_month_name || null);
       setSubjectMappings(res.mappings || []);
       setAvailableSubjects(res.available_subjects || []);
       setSampleRows(res.sample_rows || []);
+      return true;
     } catch (err) {
       console.error(err);
       setErrorMessage(err.message || (lang === 'ar' ? 'حدث خطأ في تحليل الأعمدة' : 'Column mapping error'));
+      return false;
     } finally {
       setIsLoading(false);
     }
@@ -198,7 +243,15 @@ export default function GradeReconciliationWizard({
   const handleSheetChange = async (newSheet) => {
     setSelectedSheet(newSheet);
     if (fileToken) {
-      await fetchColumnMappings(fileToken, newSheet);
+      await fetchColumnMappings(fileToken, newSheet, 'auto');
+    }
+  };
+
+  const handleTemplateTypeSwitch = async (nextType) => {
+    if (fileToken && selectedSheet) {
+      await fetchColumnMappings(fileToken, selectedSheet, nextType);
+    } else {
+      setTemplateType(nextType);
     }
   };
 
@@ -212,10 +265,19 @@ export default function GradeReconciliationWizard({
 
   // Proceed to Step 3: Run Reconciliation
   const handleProceedToReconciliation = async () => {
-    const includedMappings = subjectMappings.filter(m => m.is_included);
+    const includedMappings = subjectMappings.filter(m => m.is_included && m.subject_id);
     if (includedMappings.length === 0) {
-      setErrorMessage(lang === 'ar' ? 'يرجى تضمين مادة واحدة على الأقل للاستيراد' : 'Please include at least one subject');
+      setErrorMessage(lang === 'ar' ? 'يرجى تضمين وربط مادة واحدة على الأقل للاستيراد' : 'Please include and link at least one subject');
       return;
+    }
+
+    const seenIds = new Set();
+    for (const m of includedMappings) {
+      if (seenIds.has(Number(m.subject_id))) {
+        setErrorMessage(lang === 'ar' ? `تم ربط أكثر من عمود بنفس المادة (${m.subject_name}). يرجى إزالة التكرار أو تجاهل أحدهما.` : 'Duplicate subject mapping found.');
+        return;
+      }
+      seenIds.add(Number(m.subject_id));
     }
 
     try {
@@ -227,11 +289,15 @@ export default function GradeReconciliationWizard({
         sheet_name: selectedSheet,
         class_id: selectedClassId,
         term: termNumeric,
+        template_type: templateType,
+        month: templateType === 'monthly' ? targetMonth : 0,
         mappings: subjectMappings,
         name_col: nameCol,
         code_col: codeCol,
         id_col: idCol,
-        header_row: headerRowInfo
+        header_row: headerRowInfo,
+        sub_header_row: subHeaderRowInfo,
+        data_start_row: dataStartRowInfo
       });
 
       if (!res.success) {
@@ -240,10 +306,11 @@ export default function GradeReconciliationWizard({
         return;
       }
 
+      setTemplateType(res.template_type || templateType);
+      setFinalExamMax(res.final_exam_max || finalExamMax);
       setReconciledRows(res.rows || []);
       setMissingClassStudents(res.missing_students || []);
       setAllClassStudents(res.all_class_students || []);
-      setReconSummary(res.summary);
       setCurrentStep(3);
     } catch (err) {
       console.error(err);
@@ -292,14 +359,28 @@ export default function GradeReconciliationWizard({
           const currentGrades = { ...r.grades };
           if (currentGrades[subjectId]) {
             const numVal = newVal === '' ? null : parseFloat(newVal);
-            const maxVal = gradeType === 'work' ? 20 : 30;
+            let maxVal;
+            if (templateType === 'monthly') {
+              maxVal = MONTHLY_COMPONENTS.find(c => c.key === gradeType)?.max ?? 100;
+            } else {
+              maxVal = gradeType === 'work' ? 20 : finalExamMax;
+            }
             const hasError = numVal !== null && (isNaN(numVal) || numVal < 0 || numVal > maxVal);
 
-            currentGrades[subjectId] = {
+            const updatedSubjectGrade = {
               ...currentGrades[subjectId],
               [gradeType]: numVal,
               [`${gradeType}_error`]: hasError ? `الدرجة يجب أن تكون بين 0 و ${maxVal}` : null
             };
+
+            if (templateType === 'monthly') {
+              const hasAny = MONTHLY_COMPONENTS.some(c => updatedSubjectGrade[c.key] !== null && updatedSubjectGrade[c.key] !== undefined && updatedSubjectGrade[c.key] !== '');
+              updatedSubjectGrade.total = hasAny
+                ? Number(MONTHLY_COMPONENTS.reduce((acc, c) => acc + (Number(updatedSubjectGrade[c.key]) || 0), 0).toFixed(2))
+                : null;
+            }
+
+            currentGrades[subjectId] = updatedSubjectGrade;
           }
           return { ...r, grades: currentGrades };
         }
@@ -307,6 +388,21 @@ export default function GradeReconciliationWizard({
       })
     );
   };
+
+  const hasValidationErrors = useMemo(() => {
+    const activeSubIds = subjectMappings.filter(m => m.is_included && m.subject_id).map(m => Number(m.subject_id));
+    return reconciledRows.some(row => {
+      if (!row.is_included || !row.matched_student) return false;
+      return activeSubIds.some(subId => {
+        const g = row.grades?.[subId];
+        if (!g) return false;
+        if (templateType === 'monthly') {
+          return MONTHLY_COMPONENTS.some(c => Boolean(g[`${c.key}_error`]));
+        }
+        return Boolean(g.work_error || g.exam_error);
+      });
+    });
+  }, [reconciledRows, subjectMappings, templateType]);
 
   // Filtered rows for Reconciliation view
   const filteredRows = useMemo(() => {
@@ -349,6 +445,8 @@ export default function GradeReconciliationWizard({
       const res = await api.post('/api/grades/excel/commit', {
         class_id: selectedClassId,
         term: termNumeric,
+        template_type: templateType,
+        month: templateType === 'monthly' ? targetMonth : 0,
         overwrite_existing: overwriteExisting,
         rows: reconciledRows
       });
@@ -457,6 +555,7 @@ export default function GradeReconciliationWizard({
                 </h3>
                 <p style={{ margin: '3px 0 0', fontSize: '13px', color: '#64748b' }}>
                   {selectedClassName} • {termLabel}
+                  {currentStep >= 2 && templateType === 'monthly' && ` • ${activeMonthLabel}`}
                 </p>
               </div>
             </div>
@@ -575,11 +674,13 @@ export default function GradeReconciliationWizard({
                   borderRadius: '16px',
                   padding: '18px 22px',
                   display: 'flex',
+                  flexWrap: 'wrap',
                   alignItems: 'center',
-                  justifyContent: 'space-between'
+                  justifyContent: 'space-between',
+                  gap: '12px'
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flex: '1 1 260px' }}>
                   <div
                     style={{
                       width: '42px',
@@ -589,7 +690,8 @@ export default function GradeReconciliationWizard({
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      color: '#16a34a'
+                      color: '#16a34a',
+                      flexShrink: 0
                     }}
                   >
                     <Download size={22} />
@@ -600,34 +702,58 @@ export default function GradeReconciliationWizard({
                     </h4>
                     <p style={{ margin: '3px 0 0', fontSize: '12px', color: '#475569' }}>
                       {lang === 'ar'
-                        ? 'قالب منسق وجاهز بأسماء طلاب الشعبة مرتبة أبجدياً (أ-ي) والمواد المسندة لتعبئتها مباشرة.'
-                        : 'Pre-formatted template with students sorted alphabetically and assigned subjects.'}
+                        ? 'اختر تحميل قالب المحصلة الشهرية (١٠٠ درجة مقسمة) أو قالب نهاية الترم (أعمال واختبار).'
+                        : 'Download either the monthly assessment template (100) or the end-of-term template.'}
                     </p>
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleExportTemplate}
-                  disabled={isExporting}
-                  style={{
-                    padding: '9px 18px',
-                    backgroundColor: '#16a34a',
-                    color: 'white',
-                    border: 'none',
-                    borderRadius: '10px',
-                    fontSize: '13px',
-                    fontWeight: '700',
-                    cursor: isExporting ? 'not-allowed' : 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    boxShadow: '0 2px 6px rgba(22, 163, 74, 0.25)'
-                  }}
-                >
-                  {isExporting ? <RefreshCw size={15} className="animate-spin" /> : <Download size={15} />}
-                  {lang === 'ar' ? 'تحميل القالب (.xlsx)' : 'Download Template'}
-                </button>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => handleExportTemplate('monthly')}
+                    disabled={isExporting}
+                    style={{
+                      padding: '9px 14px',
+                      backgroundColor: '#0f766e',
+                      color: 'white',
+                      border: 'none',
+                      borderRadius: '10px',
+                      fontSize: '12.5px',
+                      fontWeight: '700',
+                      cursor: isExporting ? 'not-allowed' : 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      boxShadow: '0 2px 6px rgba(15, 118, 110, 0.25)'
+                    }}
+                  >
+                    {isExporting ? <RefreshCw size={14} className="animate-spin" /> : <Download size={14} />}
+                    {lang === 'ar' ? 'قالب المحصلة (١٠٠)' : 'Monthly Template'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExportTemplate('final')}
+                    disabled={isExporting}
+                    style={{
+                      padding: '9px 14px',
+                      backgroundColor: '#16a34a',
+                      color: 'white',
+                      border: 'none',
+                      borderRadius: '10px',
+                      fontSize: '12.5px',
+                      fontWeight: '700',
+                      cursor: isExporting ? 'not-allowed' : 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      boxShadow: '0 2px 6px rgba(22, 163, 74, 0.25)'
+                    }}
+                  >
+                    {isExporting ? <RefreshCw size={14} className="animate-spin" /> : <Download size={14} />}
+                    {lang === 'ar' ? 'قالب نهاية الترم' : 'Final Term Template'}
+                  </button>
+                </div>
               </div>
 
               {/* Upload Dropzone */}
@@ -692,8 +818,8 @@ export default function GradeReconciliationWizard({
                     </p>
                     <p style={{ margin: '6px 0 0', fontSize: '12px', color: '#64748b' }}>
                       {lang === 'ar'
-                        ? 'يدعم ملفات الإكسل (.xlsx, .xls) سواء بصفحة واحدة أو متعددة الصفحات (مثل كشوفات الرصد).'
-                        : 'Supports single-sheet or multi-sheet workbooks (.xlsx, .xls)'}
+                        ? 'يدعم ملفات الإكسل (.xlsx, .xls) تلقائياً: سواء كشوفات المحصلة الشهرية (واجب 15، مواظبة 15، سلوك 10، شفهي 10، تحريري 50) أو كشوفات نهاية الترم.'
+                        : 'Supports monthly assessment sheets (15/15/10/10/50) and end-of-term sheets (.xlsx, .xls)'}
                     </p>
                   </div>
                 )}
@@ -727,12 +853,115 @@ export default function GradeReconciliationWizard({
           {/* STEP 2: COLUMN & SUBJECT MAPPING & SHEET SELECTOR */}
           {/* ========================================================= */}
           {currentStep === 2 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              {/* Detected Template Banner & Target Month Selector */}
+              <div
+                style={{
+                  padding: '14px 18px',
+                  backgroundColor: templateType === 'monthly' ? '#f0fdf4' : '#eff6ff',
+                  borderRadius: '14px',
+                  border: `1px solid ${templateType === 'monthly' ? '#86efac' : '#bfdbfe'}`,
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px'
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <span
+                      style={{
+                        padding: '3px 10px',
+                        borderRadius: '999px',
+                        fontSize: '11px',
+                        fontWeight: '800',
+                        backgroundColor: templateType === 'monthly' ? '#0f766e' : '#1d4ed8',
+                        color: 'white'
+                      }}
+                    >
+                      {templateType === 'monthly'
+                        ? (lang === 'ar' ? 'قالب المحصلة الشهرية (100 درجة)' : 'Monthly Assessment (100)')
+                        : (lang === 'ar' ? `قالب نهاية الترم (أعمال 20 / اختبار ${finalExamMax})` : 'Final Term Sheet')}
+                    </span>
+                    {detectedClassLabel && (
+                      <span style={{ padding: '2px 8px', borderRadius: '8px', fontSize: '11px', fontWeight: '700', backgroundColor: 'white', border: '1px solid #cbd5e1', color: '#334155' }}>
+                        {lang === 'ar' ? `الصف في الملف: ${detectedClassLabel}` : `Class: ${detectedClassLabel}`}
+                      </span>
+                    )}
+                    {detectedMonthName && (
+                      <span style={{ padding: '2px 8px', borderRadius: '8px', fontSize: '11px', fontWeight: '700', backgroundColor: 'white', border: '1px solid #cbd5e1', color: '#334155' }}>
+                        {lang === 'ar' ? `الشهر في الملف: ${detectedMonthName}` : `Month: ${detectedMonthName}`}
+                      </span>
+                    )}
+                  </div>
+                  <p style={{ margin: 0, fontSize: '12px', color: '#475569' }}>
+                    {templateType === 'monthly'
+                      ? (lang === 'ar'
+                        ? 'التقسيم المكتشف: الواجب (15) + المواظبة (15) + السلوك (10) + الشفهي (10) + التحريري (50) = 100 درجة.'
+                        : 'Breakdown: Homework (15) + Attendance (15) + Behavior (10) + Oral (10) + Written (50) = 100.')
+                      : (lang === 'ar'
+                        ? `التقسيم المكتشف: أعمال الفصل (20) + الاختبار النهائي (${finalExamMax}).`
+                        : `Breakdown: Coursework (20) + Final Exam (${finalExamMax}).`)}
+                  </p>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                  {templateType === 'monthly' && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <span style={{ fontSize: '12px', fontWeight: '700', color: '#166534' }}>
+                        {lang === 'ar' ? 'استيراد إلى:' : 'Import to:'}
+                      </span>
+                      <select
+                        value={targetMonth}
+                        onChange={(e) => setTargetMonth(Number(e.target.value))}
+                        style={{
+                          padding: '6px 12px',
+                          borderRadius: '8px',
+                          border: '1px solid #16a34a',
+                          fontSize: '12.5px',
+                          fontWeight: '700',
+                          backgroundColor: 'white',
+                          color: '#166534',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        {MONTH_OPTIONS.map(opt => (
+                          <option key={opt.value} value={opt.value}>
+                            {lang === 'ar' ? opt.labelAr : opt.labelEn}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  <select
+                    value={templateType}
+                    onChange={(e) => handleTemplateTypeSwitch(e.target.value)}
+                    disabled={isLoading}
+                    title={lang === 'ar' ? 'تغيير نوع القالب يدوياً' : 'Switch template format'}
+                    style={{
+                      padding: '6px 10px',
+                      borderRadius: '8px',
+                      border: '1px solid #cbd5e1',
+                      fontSize: '12px',
+                      fontWeight: '600',
+                      backgroundColor: 'white',
+                      color: '#334155',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    <option value="monthly">{lang === 'ar' ? 'نمط: المحصلة الشهرية (100)' : 'Format: Monthly (100)'}</option>
+                    <option value="final">{lang === 'ar' ? 'نمط: نهاية الترم (20/30)' : 'Format: End of Term'}</option>
+                  </select>
+                </div>
+              </div>
+
               {/* Sheet Selector Bar (if multi-sheet) */}
               {availableSheets.length > 1 && (
                 <div
                   style={{
-                    padding: '14px 18px',
+                    padding: '12px 18px',
                     backgroundColor: '#f8fafc',
                     borderRadius: '14px',
                     border: '1px solid #e2e8f0',
@@ -764,7 +993,7 @@ export default function GradeReconciliationWizard({
                   >
                     {availableSheets.map(sh => (
                       <option key={sh} value={sh}>
-                        {sh} {sh === selectedSheet ? ` (${lang === 'ar' ? 'المقترحة للشعبة' : 'Recommended'})` : ''}
+                        {sh} {sh === selectedSheet ? ` (${lang === 'ar' ? 'المختارة' : 'Selected'})` : ''}
                       </option>
                     ))}
                   </select>
@@ -827,9 +1056,12 @@ export default function GradeReconciliationWizard({
                     <thead>
                       <tr style={{ backgroundColor: '#e2e8f0' }}>
                         <th style={{ padding: '6px 10px', textAlign: 'right' }}>{lang === 'ar' ? 'اسم الطالب' : 'Student Name'}</th>
-                        {subjectMappings.filter(m => m.is_included).map(m => (
-                          <th key={m.subject_id} style={{ padding: '6px 10px', textAlign: 'center' }}>
-                            {m.subject_name} ({lang === 'ar' ? 'م1 | ن1' : 'Work | Exam'})
+                        {subjectMappings.filter(m => m.is_included && m.subject_id).map(m => (
+                          <th key={m.mapping_key || m.subject_id} style={{ padding: '6px 10px', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                            {m.subject_name}{' '}
+                            {templateType === 'monthly'
+                              ? (lang === 'ar' ? '(و|م|س|ش|ت = مج)' : '(HW|At|Co|Or|Wr)')
+                              : (lang === 'ar' ? '(م1 | ن1)' : '(Work | Exam)')}
                           </th>
                         ))}
                       </tr>
@@ -837,12 +1069,14 @@ export default function GradeReconciliationWizard({
                     <tbody>
                       {sampleRows.map((sr, idx) => (
                         <tr key={idx} style={{ borderBottom: '1px solid #e2e8f0', backgroundColor: 'white' }}>
-                          <td style={{ padding: '6px 10px', fontWeight: '600' }}>{sr.excel_name}</td>
-                          {subjectMappings.filter(m => m.is_included).map(m => {
-                            const c = sr.cells[m.subject_id];
+                          <td style={{ padding: '6px 10px', fontWeight: '600', whiteSpace: 'nowrap' }}>{sr.excel_name}</td>
+                          {subjectMappings.filter(m => m.is_included && m.subject_id).map(m => {
+                            const c = sr.cells[m.mapping_key] || sr.cells[m.subject_id];
                             return (
-                              <td key={m.subject_id} style={{ padding: '6px 10px', textAlign: 'center', fontFamily: 'monospace' }}>
-                                {c ? `${c.work ?? '—'} | ${c.exam ?? '—'}` : '—'}
+                              <td key={m.mapping_key || m.subject_id} style={{ padding: '6px 10px', textAlign: 'center', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
+                                {templateType === 'monthly'
+                                  ? (c ? `${c.homework ?? '—'}|${c.attendance ?? '—'}|${c.behavior ?? '—'}|${c.oral ?? '—'}|${c.written ?? '—'} = ${c.total ?? '—'}` : '—')
+                                  : (c ? `${c.work ?? '—'} | ${c.exam ?? '—'}` : '—')}
                               </td>
                             );
                           })}
@@ -857,18 +1091,18 @@ export default function GradeReconciliationWizard({
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
                   gap: '14px',
-                  maxHeight: '440px',
+                  maxHeight: '420px',
                   overflowY: 'auto',
                   padding: '2px'
                 }}
               >
                 {subjectMappings.map((mapItem, idx) => (
                   <div
-                    key={mapItem.subject_id}
+                    key={mapItem.mapping_key || mapItem.subject_id || idx}
                     style={{
-                      border: `1.5px solid ${mapItem.is_included ? '#10b981' : '#cbd5e1'}`,
+                      border: `1.5px solid ${mapItem.is_included ? '#10b981' : (!mapItem.subject_id ? '#f59e0b' : '#cbd5e1')}`,
                       backgroundColor: mapItem.is_included ? '#ffffff' : '#f8fafc',
                       borderRadius: '14px',
                       padding: '14px 16px',
@@ -879,28 +1113,28 @@ export default function GradeReconciliationWizard({
                       transition: 'all 0.2s'
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                         <span
                           style={{
                             width: '8px',
                             height: '8px',
                             borderRadius: '50%',
-                            backgroundColor: mapItem.is_included ? '#10b981' : '#94a3b8'
+                            backgroundColor: mapItem.is_included ? '#10b981' : (!mapItem.subject_id ? '#f59e0b' : '#94a3b8')
                           }}
                         />
                         <span style={{ fontSize: '12px', color: '#64748b' }}>
-                          {lang === 'ar' ? 'العمود في الإكسل:' : 'Excel Header:'}
+                          {lang === 'ar' ? 'في الإكسل:' : 'Excel:'}
                         </span>
                         <strong style={{ fontSize: '13px', color: '#1e293b' }}>
                           {mapItem.header_text}
                         </strong>
                       </div>
 
-                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '12px' }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '12px', flexShrink: 0 }}>
                         <input
                           type="checkbox"
-                          checked={mapItem.is_included}
+                          checked={Boolean(mapItem.is_included)}
                           onChange={(e) => updateSubjectMapping(idx, 'is_included', e.target.checked)}
                           style={{ accentColor: '#10b981' }}
                         />
@@ -910,20 +1144,34 @@ export default function GradeReconciliationWizard({
                       </label>
                     </div>
 
+                    {!mapItem.subject_id && (
+                      <div style={{ fontSize: '11px', color: '#b45309', backgroundColor: '#fffbeb', padding: '5px 8px', borderRadius: '6px', border: '1px solid #fde68a' }}>
+                        {lang === 'ar' ? 'لم تتطابق تلقائياً مع مادة في النظام — يمكنك ربطها يدوياً:' : 'Not auto-matched — select system subject:'}
+                      </div>
+                    )}
+
+                    {mapItem.is_descriptive && templateType === 'monthly' && (
+                      <div style={{ fontSize: '11px', color: '#7c3aed', backgroundColor: '#f5f3ff', padding: '5px 8px', borderRadius: '6px', border: '1px solid #ddd6fe' }}>
+                        {lang === 'ar' ? 'مادة تقديرية في هذه الشعبة (مستبعدة من الرصد الرقمي).' : 'Descriptive subject.'}
+                      </div>
+                    )}
+
                     {/* Target Subject Selector */}
-                    {mapItem.is_included && (
+                    {(mapItem.is_included || !mapItem.subject_id) && (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                         <label style={{ fontSize: '11px', color: '#64748b', fontWeight: '600' }}>
                           {lang === 'ar' ? 'ربط مع مادة النظام:' : 'Link to System Subject:'}
                         </label>
                         <select
-                          value={mapItem.subject_id}
+                          value={mapItem.subject_id || ''}
                           onChange={(e) => {
-                            const newSubId = parseInt(e.target.value);
+                            const newSubId = e.target.value ? parseInt(e.target.value, 10) : null;
                             const foundSub = availableSubjects.find(s => s.id === newSubId);
                             updateSubjectMapping(idx, 'subject_id', newSubId);
                             if (foundSub) {
                               updateSubjectMapping(idx, 'subject_name', foundSub.name_ar);
+                              updateSubjectMapping(idx, 'is_descriptive', Boolean(foundSub.is_descriptive));
+                              updateSubjectMapping(idx, 'is_included', !foundSub.is_descriptive);
                             }
                           }}
                           style={{
@@ -936,6 +1184,9 @@ export default function GradeReconciliationWizard({
                             width: '100%'
                           }}
                         >
+                          {!mapItem.subject_id && (
+                            <option value="">{lang === 'ar' ? '-- اختر مادة النظام --' : '-- Select Subject --'}</option>
+                          )}
                           {availableSubjects.map(sub => (
                             <option key={sub.id} value={sub.id}>
                               {sub.name_ar} {sub.is_assigned ? ` ★ (${lang === 'ar' ? 'مسندة للشعبة' : 'Assigned'})` : ''}
@@ -943,10 +1194,28 @@ export default function GradeReconciliationWizard({
                           ))}
                         </select>
 
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: '#64748b', marginTop: '4px' }}>
-                          <span>أعمال (م1): عمود {mapItem.work_col || '—'}</span>
-                          <span>اختبار (ن1): عمود {mapItem.exam_col || '—'}</span>
-                        </div>
+                        {templateType === 'monthly' ? (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', fontSize: '10.5px', color: '#475569', marginTop: '4px' }}>
+                            {MONTHLY_COMPONENTS.map(comp => (
+                              <span
+                                key={comp.key}
+                                style={{
+                                  backgroundColor: '#f1f5f9',
+                                  padding: '2px 6px',
+                                  borderRadius: '6px',
+                                  border: '1px solid #e2e8f0'
+                                }}
+                              >
+                                {comp.shortAr}: <strong style={{ fontFamily: 'monospace' }}>{toExcelColLetter(mapItem[`${comp.key}_col`])}</strong>
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: '#64748b', marginTop: '4px' }}>
+                            <span>أعمال (م{termNumeric}): عمود {toExcelColLetter(mapItem.work_col)}</span>
+                            <span>اختبار (ن{termNumeric}): عمود {toExcelColLetter(mapItem.exam_col)}</span>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1086,20 +1355,37 @@ export default function GradeReconciliationWizard({
                       <th style={{ padding: '10px 10px', textAlign: 'center', borderBottom: '1.5px solid #cbd5e1', width: '80px' }}>
                         {lang === 'ar' ? 'الربط' : 'Link'}
                       </th>
-                      {subjectMappings.filter(m => m.is_included).map(sub => (
+                      {subjectMappings.filter(m => m.is_included && m.subject_id).map(sub => (
                         <th
-                          key={sub.subject_id}
+                          key={sub.mapping_key || sub.subject_id}
                           style={{
-                            padding: '8px 12px',
+                            padding: '8px 10px',
                             textAlign: 'center',
                             borderBottom: '1.5px solid #cbd5e1',
-                            minWidth: '120px'
+                            minWidth: templateType === 'monthly' ? '285px' : '120px',
+                            borderRight: '1px solid #e2e8f0'
                           }}
                         >
                           <div style={{ fontWeight: '700' }}>{sub.subject_name}</div>
-                          <div style={{ fontSize: '10px', color: '#64748b', fontWeight: 'normal' }}>
-                            أعمال (20) | اختبار (30)
-                          </div>
+                          {templateType === 'monthly' ? (
+                            <div style={{ fontSize: '10px', color: '#64748b', fontWeight: 'normal', display: 'flex', justifyContent: 'center', gap: '4px', marginTop: '2px' }}>
+                              <span>واجب(15)</span>
+                              <span>•</span>
+                              <span>مواظبة(15)</span>
+                              <span>•</span>
+                              <span>سلوك(10)</span>
+                              <span>•</span>
+                              <span>شفهي(10)</span>
+                              <span>•</span>
+                              <span>تحريري(50)</span>
+                              <span>•</span>
+                              <span>مج</span>
+                            </div>
+                          ) : (
+                            <div style={{ fontSize: '10px', color: '#64748b', fontWeight: 'normal' }}>
+                              أعمال (20) | اختبار ({finalExamMax})
+                            </div>
+                          )}
                         </th>
                       ))}
                     </tr>
@@ -1220,12 +1506,66 @@ export default function GradeReconciliationWizard({
                           </td>
 
                           {/* Editable Grade Inputs for Each Subject */}
-                          {subjectMappings.filter(m => m.is_included).map(sub => {
+                          {subjectMappings.filter(m => m.is_included && m.subject_id).map(sub => {
                             const g = row.grades[sub.subject_id] || {};
-                            const hasError = g.work_error || g.exam_error;
+
+                            if (templateType === 'monthly') {
+                              return (
+                                <td key={sub.mapping_key || sub.subject_id} style={{ padding: '6px 8px', textAlign: 'center', borderRight: '1px solid #f1f5f9' }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '3px' }}>
+                                    {MONTHLY_COMPONENTS.map(comp => {
+                                      const val = g[comp.key];
+                                      const err = g[`${comp.key}_error`];
+                                      return (
+                                        <input
+                                          key={comp.key}
+                                          type="number"
+                                          min="0"
+                                          max={comp.max}
+                                          step="0.5"
+                                          disabled={!row.is_included}
+                                          value={val ?? ''}
+                                          onChange={(e) => handleGradeChange(row.row_id, sub.subject_id, comp.key, e.target.value)}
+                                          title={`${comp.labelAr} (0 - ${comp.max})${err ? ` - ${err}` : ''}`}
+                                          placeholder={comp.shortAr}
+                                          style={{
+                                            width: comp.key === 'written' ? '44px' : '40px',
+                                            padding: '3px 2px',
+                                            textAlign: 'center',
+                                            borderRadius: '6px',
+                                            border: `1px solid ${err ? '#ef4444' : '#cbd5e1'}`,
+                                            backgroundColor: err ? '#fee2e2' : '#ffffff',
+                                            fontSize: '11.5px',
+                                            fontFamily: 'monospace',
+                                            fontWeight: '600',
+                                            color: comp.color
+                                          }}
+                                        />
+                                      );
+                                    })}
+                                    <span
+                                      title={lang === 'ar' ? 'المجموع من 100' : 'Total / 100'}
+                                      style={{
+                                        minWidth: '34px',
+                                        padding: '3px 4px',
+                                        borderRadius: '6px',
+                                        backgroundColor: g.total !== null && g.total !== undefined ? '#f0fdf4' : '#f8fafc',
+                                        border: '1px solid #e2e8f0',
+                                        fontSize: '11px',
+                                        fontWeight: '800',
+                                        fontFamily: 'monospace',
+                                        color: g.total !== null && g.total !== undefined ? '#166534' : '#94a3b8'
+                                      }}
+                                    >
+                                      {g.total ?? '—'}
+                                    </span>
+                                  </div>
+                                </td>
+                              );
+                            }
 
                             return (
-                              <td key={sub.subject_id} style={{ padding: '6px 8px', textAlign: 'center' }}>
+                              <td key={sub.mapping_key || sub.subject_id} style={{ padding: '6px 8px', textAlign: 'center', borderRight: '1px solid #f1f5f9' }}>
                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}>
                                   {/* Work Grade Input */}
                                   <input
@@ -1236,7 +1576,7 @@ export default function GradeReconciliationWizard({
                                     disabled={!row.is_included}
                                     value={g.work ?? ''}
                                     onChange={(e) => handleGradeChange(row.row_id, sub.subject_id, 'work', e.target.value)}
-                                    placeholder="م1"
+                                    placeholder={`م${termNumeric}`}
                                     style={{
                                       width: '46px',
                                       padding: '3px 4px',
@@ -1255,12 +1595,12 @@ export default function GradeReconciliationWizard({
                                   <input
                                     type="number"
                                     min="0"
-                                    max="30"
+                                    max={finalExamMax}
                                     step="0.5"
                                     disabled={!row.is_included}
                                     value={g.exam ?? ''}
                                     onChange={(e) => handleGradeChange(row.row_id, sub.subject_id, 'exam', e.target.value)}
-                                    placeholder="ن1"
+                                    placeholder={`ن${termNumeric}`}
                                     style={{
                                       width: '46px',
                                       padding: '3px 4px',
@@ -1320,10 +1660,21 @@ export default function GradeReconciliationWizard({
 
                 <div style={{ backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', padding: '16px', borderRadius: '14px', textAlign: 'center' }}>
                   <div style={{ fontSize: '26px', fontWeight: '800', color: '#1e40af' }}>
-                    {subjectMappings.filter(m => m.is_included).length}
+                    {subjectMappings.filter(m => m.is_included && m.subject_id).length}
                   </div>
                   <div style={{ fontSize: '12px', color: '#2563eb', fontWeight: '700', marginTop: '4px' }}>
                     {lang === 'ar' ? 'مواد دراسية مشمولة' : 'Included Subjects'}
+                  </div>
+                </div>
+
+                <div style={{ backgroundColor: '#f5f3ff', border: '1px solid #ddd6fe', padding: '16px', borderRadius: '14px', textAlign: 'center' }}>
+                  <div style={{ fontSize: '15px', fontWeight: '800', color: '#6d28d9', marginTop: '6px' }}>
+                    {templateType === 'monthly'
+                      ? activeMonthLabel
+                      : (lang === 'ar' ? 'درجات نهاية الفصل' : 'End of Term')}
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#7c3aed', fontWeight: '700', marginTop: '6px' }}>
+                    {lang === 'ar' ? 'نطاق الحفظ المستهدف' : 'Target Scope'}
                   </div>
                 </div>
               </div>
@@ -1462,23 +1813,41 @@ export default function GradeReconciliationWizard({
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={onClose}
-                style={{
-                  padding: '12px 36px',
-                  backgroundColor: '#10b981',
-                  color: 'white',
-                  border: 'none',
-                  borderRadius: '12px',
-                  fontWeight: '700',
-                  fontSize: '15px',
-                  cursor: 'pointer',
-                  boxShadow: '0 4px 14px rgba(16, 185, 129, 0.35)'
-                }}
-              >
-                {lang === 'ar' ? 'إغلاق النافذة' : 'Close Wizard'}
-              </button>
+              <div style={{ display: 'flex', justifyContent: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={handleResetAll}
+                  style={{
+                    padding: '12px 24px',
+                    backgroundColor: '#f8fafc',
+                    color: '#334155',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: '12px',
+                    fontWeight: '700',
+                    fontSize: '14px',
+                    cursor: 'pointer'
+                  }}
+                >
+                  {lang === 'ar' ? 'استيراد ملف آخر' : 'Import Another File'}
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  style={{
+                    padding: '12px 36px',
+                    backgroundColor: '#10b981',
+                    color: 'white',
+                    border: 'none',
+                    borderRadius: '12px',
+                    fontWeight: '700',
+                    fontSize: '15px',
+                    cursor: 'pointer',
+                    boxShadow: '0 4px 14px rgba(16, 185, 129, 0.35)'
+                  }}
+                >
+                  {lang === 'ar' ? 'إغلاق النافذة' : 'Close Wizard'}
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -1591,28 +1960,42 @@ export default function GradeReconciliationWizard({
             )}
 
             {currentStep === 3 && (
-              <button
-                type="button"
-                onClick={() => setCurrentStep(4)}
-                disabled={isLoading || reconciledRows.filter(r => r.is_included && r.matched_student !== null).length === 0}
-                style={{
-                  padding: '11px 26px',
-                  backgroundColor: '#10b981',
-                  color: 'white',
-                  border: 'none',
-                  borderRadius: '12px',
-                  fontSize: '14px',
-                  fontWeight: '700',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  boxShadow: '0 4px 12px rgba(16, 185, 129, 0.3)'
-                }}
-              >
-                <ChevronLeft size={16} />
-                {lang === 'ar' ? 'متابعة المراجعة النهائية' : 'Review & Finalize'}
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                {hasValidationErrors && (
+                  <span style={{ fontSize: '12px', fontWeight: '700', color: '#dc2626' }}>
+                    {lang === 'ar' ? 'يرجى تصحيح الدرجات المظللة بالأحمر قبل المتابعة' : 'Fix highlighted invalid grades'}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (hasValidationErrors) {
+                      setErrorMessage(lang === 'ar' ? 'يوجد درجات تتجاوز الحد المسموح به (مظللة بالأحمر). يرجى تعديلها قبل الاعتماد.' : 'Invalid grades found.');
+                      return;
+                    }
+                    setErrorMessage('');
+                    setCurrentStep(4);
+                  }}
+                  disabled={isLoading || hasValidationErrors || reconciledRows.filter(r => r.is_included && r.matched_student !== null).length === 0}
+                  style={{
+                    padding: '11px 26px',
+                    backgroundColor: (hasValidationErrors || reconciledRows.filter(r => r.is_included && r.matched_student !== null).length === 0) ? '#94a3b8' : '#10b981',
+                    color: 'white',
+                    border: 'none',
+                    borderRadius: '12px',
+                    fontSize: '14px',
+                    fontWeight: '700',
+                    cursor: (hasValidationErrors || reconciledRows.filter(r => r.is_included && r.matched_student !== null).length === 0) ? 'not-allowed' : 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    boxShadow: hasValidationErrors ? 'none' : '0 4px 12px rgba(16, 185, 129, 0.3)'
+                  }}
+                >
+                  <ChevronLeft size={16} />
+                  {lang === 'ar' ? 'متابعة المراجعة النهائية' : 'Review & Finalize'}
+                </button>
+              </div>
             )}
 
             {currentStep === 4 && (

@@ -10,7 +10,9 @@ return new class extends Migration
     public function up(): void
     {
         if (Schema::hasTable('notification_reads')) {
-            DB::statement('ALTER TABLE notification_reads MODIFY read_at TIMESTAMP NULL DEFAULT NULL');
+            if (DB::getDriverName() === 'mysql') {
+                DB::statement('ALTER TABLE notification_reads MODIFY read_at TIMESTAMP NULL DEFAULT NULL');
+            }
             if (!Schema::hasColumn('notification_reads', 'delivered_at')) {
                 Schema::table('notification_reads', function (Blueprint $table) {
                     $table->timestamp('delivered_at')->nullable()->after('user_id');

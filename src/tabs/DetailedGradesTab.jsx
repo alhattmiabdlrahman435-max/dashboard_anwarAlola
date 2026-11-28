@@ -1079,10 +1079,15 @@ export default function DetailedGradesTab() {
           selectedClassId={selectedClassId}
           selectedClassName={selectedClassObj ? `${selectedClassObj.grade || selectedClassObj.grade_ar || ''} - ${selectedClassObj.section || selectedClassObj.section_ar || ''}` : selectedClass}
           selectedTerm={selectedGradeTerm}
+          selectedPeriod={
+            viewMode === 'month' || viewMode === 'monthlySheet'
+              ? selectedMonth
+              : (['m1', 'm2', 'm3'].includes(classPeriod) ? classPeriod : 'final')
+          }
           lang={lang}
           onImportSuccess={() => {
             if (selectedClassId) {
-              fetchClassGrades(selectedClassId, selectedGradeTerm);
+              fetchClassGrades(selectedClassId, true);
             }
             setToastMessage(lang === 'ar' ? 'تم استيراد وحفظ الدرجات بنجاح وتحديث العرض' : 'Grades successfully imported and updated');
           }}
