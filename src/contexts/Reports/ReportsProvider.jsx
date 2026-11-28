@@ -1,18 +1,40 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useContext, useMemo, useRef } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ReportsContext } from './ReportsContext';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../Auth/useAuth';
+import { AcademicYearContext } from '../AcademicYear/AcademicYearContext';
 import { dashboardService } from '../../services/dashboard/dashboard.service';
 import { reportsService } from '../../services/reports/reports.service';
 
 export default function ReportsProvider({ children }) {
   const { lang, setToastMessage } = useApp();
   const { isAuthenticated } = useAuth();
+  const academicYearId = useContext(AcademicYearContext)?.selectedYearId || localStorage.getItem('selected_academic_year_id') || 'default';
+  const queryClient = useQueryClient();
 
-  // Dashboard stats state
-  const [dashboardStats, setDashboardStats] = useState(null);
-  const [statsLoading, setStatsLoading] = useState(false);
+  const dashboardQueryKey = useMemo(() => ['dashboard-stats', academicYearId], [academicYearId]);
+  const dashboardQuery = useQuery({
+    queryKey: dashboardQueryKey,
+    queryFn: async ({ signal }) => {
+      const data = await dashboardService.getStats({ signal });
+      return data?.success ? data.stats : null;
+    },
+    enabled: Boolean(isAuthenticated),
+  });
+
+  const dashboardStats = dashboardQuery.data ?? null;
+  const statsLoading = dashboardQuery.isPending || dashboardQuery.isFetching;
   const [isStale, setIsStale] = useState(true);
+
+  const setDashboardStats = useCallback(
+    (updater) => {
+      queryClient.setQueryData(dashboardQueryKey, (prev = null) =>
+        typeof updater === 'function' ? updater(prev) : updater
+      );
+    },
+    [queryClient, dashboardQueryKey]
+  );
 
   // Teacher reports state
   const [teacherReports, setTeacherReports] = useState([]);
@@ -25,39 +47,22 @@ export default function ReportsProvider({ children }) {
   const fetchTeacherReportsRequestRef = useRef(0);
   const reportsAbortRef = useRef(null);
 
-  // Fetch dashboard stats
-  const fetchDashboardStats = useCallback((...args) => {
-    const force = args.find(a => typeof a === 'boolean') || false;
-    const tokenArg = args.find(a => typeof a === 'string');
-    const activeToken = tokenArg || localStorage.getItem("auth_token");
-    if (!activeToken) return;
-
-    if (!force && !isStale && dashboardStats !== null) {
-      return;
+  // Fetch dashboard stats via TanStack Query
+  const fetchDashboardStats = useCallback((arg) => {
+    const isForce =
+      arg === true ||
+      (typeof arg === 'object' && arg !== null && arg.force === true);
+    if (isForce) {
+      return queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] });
     }
-
-    const reqId = ++fetchDashboardStatsRequestRef.current;
-    setStatsLoading(true);
-    dashboardService.getStats()
-      .then((data) => {
-        // Guard: ignore response if user has logged out
-        if (!localStorage.getItem('auth_token')) return;
-        if (reqId !== fetchDashboardStatsRequestRef.current) return;
-        if (data.success) {
-          setDashboardStats(data.stats);
-          setIsStale(false);
-        }
-      })
-      .catch((err) => {
-        if (reqId !== fetchDashboardStatsRequestRef.current) return;
-        console.error("Error fetching dashboard stats:", err);
-      })
-      .finally(() => {
-        if (reqId === fetchDashboardStatsRequestRef.current) {
-          setStatsLoading(false);
-        }
-      });
-  }, [isStale, dashboardStats]);
+    return queryClient.ensureQueryData({
+      queryKey: dashboardQueryKey,
+      queryFn: async ({ signal }) => {
+        const data = await dashboardService.getStats({ signal });
+        return data?.success ? data.stats : null;
+      },
+    });
+  }, [queryClient, dashboardQueryKey]);
 
   // Fetch teacher reports
   const fetchTeacherReports = useCallback((arg) => {
@@ -212,6 +217,7 @@ export default function ReportsProvider({ children }) {
     handleDeleteAllTeacherReports,
   }), [
     dashboardStats,
+    setDashboardStats,
     statsLoading,
     fetchDashboardStats,
     teacherReports,

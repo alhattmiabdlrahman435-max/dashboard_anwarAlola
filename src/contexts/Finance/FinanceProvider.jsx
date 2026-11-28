@@ -1,113 +1,177 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useContext, useMemo } from 'react';
+import { useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { FinanceContext } from './FinanceContext';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../Auth/useAuth';
+import { AcademicYearContext } from '../AcademicYear/AcademicYearContext';
 import { financeService } from '../../services/finance/finance.service';
 import { smsBus } from '../../utils/smsBus';
+
+const BASE_FEES = {
+  "الصف الأول": 5000,
+  "الصف الثاني": 5500,
+  "الصف الثالث": 6000,
+};
 
 export default function FinanceProvider({ children }) {
   const { lang, t, setToastMessage } = useApp();
   const { isAuthenticated } = useAuth();
+  const academicYearId = useContext(AcademicYearContext)?.selectedYearId || localStorage.getItem('selected_academic_year_id') || 'default';
+  const queryClient = useQueryClient();
 
-  const [tuitionFees, setTuitionFees] = useState({ baseFees: {}, payments: [], studentsFees: [] });
-  const [loading, setLoading] = useState(false);
-  const [isStale, setIsStale] = useState(true);
+  const [activeFinanceQuery, setActiveFinanceQuery] = useState('?page=1&per_page=20');
+  const [hasRequestedFinance, setHasRequestedFinance] = useState(false);
 
-  const [financePagination, setFinancePagination] = useState({
-    total: 0, lastPage: 1, from: 0, to: 0, currentPage: 1, perPage: 20
+  const financeStudentsQueryKey = useMemo(
+    () => ['financeStudents', academicYearId, activeFinanceQuery],
+    [academicYearId, activeFinanceQuery]
+  );
+
+  const financeStatsQueryKey = useMemo(
+    () => ['financeStats', academicYearId],
+    [academicYearId]
+  );
+
+  const mapFinanceStudentsPayload = useCallback((data) => {
+    const studentsFees = Array.isArray(data?.students_fees) ? data.students_fees : [];
+    const allPayments = [];
+    studentsFees.forEach((rec) => {
+      if (rec.payments) {
+        rec.payments.forEach((p) => {
+          allPayments.push({
+            id: p.id,
+            studentId: Number(p.student_id),
+            amount: Number(p.amount),
+            paymentDate: p.payment_date,
+            referenceNo: p.reference_no,
+            status: "completed",
+          });
+        });
+      }
+    });
+    const pg = data?.pagination || data?.meta || {};
+    return {
+      tuitionFees: {
+        baseFees: BASE_FEES,
+        payments: allPayments,
+        studentsFees,
+      },
+      pagination: {
+        total: pg.total ?? data?.total ?? studentsFees.length,
+        lastPage: pg.last_page ?? data?.last_page ?? 1,
+        from: pg.from ?? data?.from ?? (studentsFees.length > 0 ? 1 : 0),
+        to: pg.to ?? data?.to ?? studentsFees.length,
+        currentPage: pg.current_page ?? data?.current_page ?? 1,
+        perPage: pg.per_page ?? data?.per_page ?? studentsFees.length,
+      },
+    };
+  }, []);
+
+  const financeStatsQuery = useQuery({
+    queryKey: financeStatsQueryKey,
+    queryFn: async ({ signal }) => {
+      const data = await financeService.getFinanceStats({ signal });
+      if (!data?.success) {
+        throw new Error(data?.message || 'تعذر تحميل إحصائيات المالية');
+      }
+      return data.stats || { total_required: 0, total_paid: 0, total_remaining: 0 };
+    },
+    placeholderData: keepPreviousData,
+    enabled: Boolean(isAuthenticated && hasRequestedFinance),
   });
 
-  const [financeStats, setFinanceStats] = useState({
-    total_required: 0, total_paid: 0, total_remaining: 0
+  const financeStudentsQuery = useQuery({
+    queryKey: financeStudentsQueryKey,
+    queryFn: async ({ signal }) => {
+      const data = await financeService.getFinanceStudents(activeFinanceQuery, { signal });
+      if (!data?.success) {
+        throw new Error(data?.message || 'تعذر تحميل البيانات المالية للطلاب');
+      }
+      return mapFinanceStudentsPayload(data);
+    },
+    placeholderData: keepPreviousData,
+    enabled: Boolean(isAuthenticated && hasRequestedFinance),
   });
 
-  const fetchRequestRef = useRef(0);
-  const financeAbortRef = useRef(null);
+  const tuitionFees = useMemo(
+    () => financeStudentsQuery.data?.tuitionFees || { baseFees: BASE_FEES, payments: [], studentsFees: [] },
+    [financeStudentsQuery.data]
+  );
+  const financePagination = financeStudentsQuery.data?.pagination || {
+    total: 0, lastPage: 1, from: 0, to: 0, currentPage: 1, perPage: 20,
+  };
+  const financeStats = financeStatsQuery.data || {
+    total_required: 0, total_paid: 0, total_remaining: 0,
+  };
+  const loading = !financeStudentsQuery.data && !financeStudentsQuery.isError;
+  const statsLoading = !financeStatsQuery.data && !financeStatsQuery.isError;
+  const financeError = financeStudentsQuery.isError || financeStatsQuery.isError;
+
+  const refetchFinance = useCallback(() => {
+    financeStatsQuery.refetch();
+    financeStudentsQuery.refetch();
+  }, [financeStatsQuery, financeStudentsQuery]);
+
+  const setTuitionFees = useCallback(
+    (updater) => {
+      queryClient.setQueryData(financeStudentsQueryKey, (prev) => {
+        const base = prev || mapFinanceStudentsPayload({});
+        const nextTuition = typeof updater === 'function' ? updater(base.tuitionFees) : updater;
+        return { ...base, tuitionFees: nextTuition };
+      });
+    },
+    [queryClient, financeStudentsQueryKey, mapFinanceStudentsPayload]
+  );
 
   const fetchFinanceData = useCallback((arg) => {
-    const isForce = arg === true;
-    const isQueryString = typeof arg === 'string';
-    const queryString = isQueryString ? arg : '?page=1&per_page=20';
+    let isForce = false;
+    let nextQuery = null;
+
+    if (arg && typeof arg === 'object' && !Array.isArray(arg)) {
+      isForce = Boolean(arg.force);
+      if (typeof arg.query === 'string' && arg.query.startsWith('?')) {
+        nextQuery = arg.query;
+      }
+    } else if (arg === true) {
+      isForce = true;
+    } else if (typeof arg === 'string' && arg.startsWith('?')) {
+      nextQuery = arg;
+    }
 
     const activeToken = localStorage.getItem('auth_token');
-    if (!activeToken) return;
+    if (!activeToken) return Promise.resolve();
 
-    if (!isForce && !isQueryString && !isStale && tuitionFees.payments.length > 0) return;
+    const targetQuery = nextQuery || activeFinanceQuery;
+    if (nextQuery && nextQuery !== activeFinanceQuery) {
+      setActiveFinanceQuery(nextQuery);
+    }
+    setHasRequestedFinance(true);
 
-    if (financeAbortRef.current) financeAbortRef.current.abort();
-    const controller = new AbortController();
-    financeAbortRef.current = controller;
-
-    const reqId = ++fetchRequestRef.current;
-    setLoading(true);
-
-    // Fetch aggregates
-    financeService.getFinanceStats()
-      .then((data) => {
-        if (controller.signal.aborted) return;
-        if (data.success) {
-          setFinanceStats(data.stats);
-        }
-      })
-      .catch(err => console.error("Error loading finance stats:", err));
-
-    // Fetch paginated student list
-    financeService.getFinanceStudents(queryString)
-      .then((data) => {
-        if (controller.signal.aborted) return;
-        if (reqId !== fetchRequestRef.current) return;
-        if (!localStorage.getItem('auth_token')) return;
-        if (data.success) {
-          const allPayments = [];
-          data.students_fees.forEach((rec) => {
-            if (rec.payments) {
-              rec.payments.forEach((p) => {
-                allPayments.push({
-                  id: p.id,
-                  studentId: Number(p.student_id),
-                  amount: Number(p.amount),
-                  paymentDate: p.payment_date,
-                  referenceNo: p.reference_no,
-                  status: "completed",
-                });
-              });
-            }
-          });
-
-          setTuitionFees({
-            baseFees: {
-              "الصف الأول": 5000,
-              "الصف الثاني": 5500,
-              "الصف الثالث": 6000,
-            },
-            payments: allPayments,
-            studentsFees: data.students_fees,
-          });
-          setIsStale(false);
-
-          const pg = data.pagination || data.meta || {};
-          setFinancePagination({
-            total:       pg.total        ?? data.total        ?? data.students_fees.length,
-            lastPage:    pg.last_page    ?? data.last_page    ?? 1,
-            from:        pg.from         ?? data.from         ?? 1,
-            to:          pg.to           ?? data.to           ?? data.students_fees.length,
-            currentPage: pg.current_page ?? data.current_page ?? 1,
-            perPage:     pg.per_page     ?? data.per_page     ?? data.students_fees.length,
-          });
-        }
-      })
-      .catch((err) => {
-        if (err.name === 'AbortError' || controller.signal.aborted) return;
-        if (reqId !== fetchRequestRef.current) return;
-        console.error("Error fetching finance data:", err);
-      })
-      .finally(() => {
-        if (reqId === fetchRequestRef.current) {
-          setLoading(false);
-          financeAbortRef.current = null;
-        }
-      });
-  }, [isStale, tuitionFees.payments.length]);
+    if (isForce) {
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['financeStats'] }),
+        queryClient.invalidateQueries({ queryKey: ['financeStudents'] }),
+      ]);
+    }
+    return Promise.all([
+      queryClient.ensureQueryData({
+        queryKey: financeStatsQueryKey,
+        queryFn: async ({ signal }) => {
+          const data = await financeService.getFinanceStats({ signal });
+          if (!data?.success) throw new Error(data?.message || 'تعذر تحميل إحصائيات المالية');
+          return data.stats || { total_required: 0, total_paid: 0, total_remaining: 0 };
+        },
+      }),
+      queryClient.ensureQueryData({
+        queryKey: ['financeStudents', academicYearId, targetQuery],
+        queryFn: async ({ signal }) => {
+          const data = await financeService.getFinanceStudents(targetQuery, { signal });
+          if (!data?.success) throw new Error(data?.message || 'تعذر تحميل البيانات المالية للطلاب');
+          return mapFinanceStudentsPayload(data);
+        },
+      }),
+    ]);
+  }, [activeFinanceQuery, academicYearId, financeStatsQueryKey, mapFinanceStudentsPayload, queryClient]);
 
   const handleAddPayment = useCallback((newPayment, students) => {
     const token = localStorage.getItem("auth_token");
@@ -127,7 +191,7 @@ export default function FinanceProvider({ children }) {
         })
         .then((data) => {
           if (data.success) {
-            fetchFinanceData(token, true);
+            fetchFinanceData({ force: true });
             setToastMessage(t.paymentSuccessToast);
             setTimeout(() => setToastMessage(""), 4000);
             
@@ -170,10 +234,11 @@ export default function FinanceProvider({ children }) {
 
   useEffect(() => {
     if (!isAuthenticated) {
-      setTuitionFees({ baseFees: {}, payments: [] });
-      setIsStale(true);
+      queryClient.removeQueries({ queryKey: ['financeStats'] });
+      queryClient.removeQueries({ queryKey: ['financeStudents'] });
+      setHasRequestedFinance(false);
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, queryClient]);
 
   const financeContextValue = useMemo(() => ({
     tuitionFees,
@@ -181,13 +246,20 @@ export default function FinanceProvider({ children }) {
     financePagination,
     financeStats,
     loading,
+    statsLoading,
+    financeError,
+    refetchFinance,
     fetchFinanceData,
     handleAddPayment,
   }), [
     tuitionFees,
+    setTuitionFees,
     financePagination,
     financeStats,
     loading,
+    statsLoading,
+    financeError,
+    refetchFinance,
     fetchFinanceData,
     handleAddPayment,
   ]);

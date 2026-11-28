@@ -21,6 +21,7 @@ import { useAuth } from "../contexts/Auth/useAuth";
 
 import { settingsService } from "../services/settings/settings.service";
 import { smsBus } from "../utils/smsBus";
+import { queryClient } from "../lib/queryClient";
 
 export const AppProvider = ({ children }) => {
   const [lang, setLang] = useState("ar");
@@ -383,6 +384,9 @@ export const AppProvider = ({ children }) => {
               attachments:   Array.isArray(ass.attachment_urls) && ass.attachment_urls.length
                                ? ass.attachment_urls
                                : (ass.attachment_url ? [ass.attachment_url] : []),
+              receiptStatus: ass.receipt_status || 'sent',
+              deliveredCount: Number(ass.delivered_count ?? 0),
+              readCount:     Number(ass.read_count ?? 0),
               submissions:   subs,
             };
           });
@@ -417,6 +421,7 @@ export const AppProvider = ({ children }) => {
       setGrades([]);
       setAssignments([]);
       setDetailedGrades([]);
+      queryClient.removeQueries({ queryKey: ['classGrades'] });
       setIsStaleControl(true);
       setIsStaleAssignments(true);
       // Reset stable refs on logout
@@ -732,6 +737,33 @@ export const AppProvider = ({ children }) => {
     return record.grades[term][subject];
   }, [detailedGrades]);
 
+  const [bulkSaveStatus, setBulkSaveStatus] = useState({
+    state: "idle", // 'idle' | 'saving' | 'saved' | 'error'
+    total: 0,
+    succeeded: 0,
+    failed: 0,
+    failedItems: [],
+    message: "",
+  });
+  const bulkQueueRef = useRef(Promise.resolve());
+  const [pendingGradeUpdates, setPendingGradeUpdates] = useState([]);
+  const pendingGradeUpdatesRef = useRef([]);
+  pendingGradeUpdatesRef.current = pendingGradeUpdates;
+  const detailedGradesRef = useRef(detailedGrades);
+  detailedGradesRef.current = detailedGrades;
+
+  const clearBulkSaveStatusAction = useCallback(() => {
+    setBulkSaveStatus({ state: "idle", total: 0, succeeded: 0, failed: 0, failedItems: [], message: "" });
+  }, []);
+
+  useEffect(() => {
+    if (bulkSaveStatus.state !== "saved") return;
+    const timer = setTimeout(() => {
+      setBulkSaveStatus({ state: "idle", total: 0, succeeded: 0, failed: 0, failedItems: [], message: "" });
+    }, 4000);
+    return () => clearTimeout(timer);
+  }, [bulkSaveStatus.state]);
+
   const handleDetailedGradeChangeAction = useCallback((
     studentId,
     subject,
@@ -859,6 +891,299 @@ export const AppProvider = ({ children }) => {
     }
   }, [setDetailedGrades]);
 
+  const sendBulkPayloadItems = useCallback(async (payloadEntries) => {
+    const CHUNK_SIZE = 200;
+    let totalSucceeded = 0;
+    const failedItems = [];
+
+    for (let i = 0; i < payloadEntries.length; i += CHUNK_SIZE) {
+      const chunkEntries = payloadEntries.slice(i, i + CHUNK_SIZE);
+      const chunkPayloads = chunkEntries.map((e) => e.payload);
+      try {
+        const res = await settingsService.saveDetailedGradesBulk(chunkPayloads);
+        const results = Array.isArray(res?.results) ? res.results : [];
+        if (results.length > 0) {
+          results.forEach((r, idx) => {
+            const entry = chunkEntries[r.index ?? idx];
+            if (r.success) {
+              totalSucceeded++;
+            } else if (entry) {
+              failedItems.push({
+                ...entry,
+                errorMessage: r.message || "تعذر حفظ الدرجة",
+              });
+            }
+          });
+        } else if (res?.success) {
+          totalSucceeded += chunkEntries.length;
+        } else {
+          chunkEntries.forEach((entry) => {
+            failedItems.push({ ...entry, errorMessage: res?.message || "فشل الحفظ الجماعي" });
+          });
+        }
+      } catch (err) {
+        const errMsg = err?.response?.data?.message || err?.message || "خطأ في الاتصال بالخادم";
+        chunkEntries.forEach((entry) => {
+          failedItems.push({ ...entry, errorMessage: errMsg });
+        });
+      }
+    }
+
+    return { totalSucceeded, failedItems };
+  }, []);
+
+  const bulkSaveGradesAction = useCallback((updates, students, subjects) => {
+    if (!Array.isArray(updates) || updates.length === 0) return Promise.resolve();
+
+    // 1. Merge all updates into a clean map & apply optimistically to detailedGrades state
+    const mergedState = [...(detailedGradesRef.current || [])];
+    const findSubjectId = (subject) => {
+      const foundSub = (subjects || []).find((s) =>
+        s.name === subject ||
+        s.name_ar === subject ||
+        s.nameEn === subject ||
+        s.name_en === subject ||
+        s.id === subject ||
+        String(s.id).replace("sub-", "") === String(subject).replace("sub-", "")
+      );
+      return foundSub ? Number(String(foundSub.id).replace("sub-", "")) : null;
+    };
+
+    const groupedPayloads = new Map();
+
+    updates.forEach((u) => {
+      const { studentId, subject, term, monthKey, field, value } = u;
+      const isDesc = monthKey === "descriptiveGrade" || field === "descriptiveGrade";
+      const num = isDesc ? 0 : (value === "" ? 0 : (parseFloat(value) || 0));
+      const descVal = isDesc
+        ? (value === null || value === undefined || String(value).trim() === "" ? null : String(value).trim())
+        : null;
+
+      let idx = mergedState.findIndex((r) => r.studentId === studentId);
+      const stObj = (students || []).find((s) => s.id === studentId);
+      if (idx === -1) {
+        mergedState.push({
+          studentId,
+          studentName: stObj ? (stObj.name || stObj.name_ar || "") : "",
+          grades: { term1: {}, term2: {} },
+        });
+        idx = mergedState.length - 1;
+      }
+
+      const rec = { ...mergedState[idx] };
+      const updatedGrades = { ...(rec.grades || {}) };
+      const termGrades = { ...(updatedGrades[term] || {}) };
+      const subjGrades = termGrades[subject]
+        ? { ...termGrades[subject] }
+        : defaultDetailedGradeObj(0, 0, 0, 0, 0, 0);
+
+      if (isDesc) {
+        subjGrades.descriptiveGrade = descVal;
+      } else if (monthKey === "finalExam") {
+        subjGrades.finalExam = num;
+        subjGrades.final_recorded = true;
+      } else if (monthKey === "coursework") {
+        subjGrades.coursework = num;
+        subjGrades.final_recorded = true;
+      } else {
+        subjGrades[monthKey] = {
+          ...(subjGrades[monthKey] || { homework: 0, attendance: 0, behavior: 0, oral: 0, written: 0 }),
+          [field]: num,
+        };
+        subjGrades[`${monthKey}_recorded`] = true;
+      }
+
+      termGrades[subject] = subjGrades;
+      updatedGrades[term] = termGrades;
+      rec.grades = updatedGrades;
+      mergedState[idx] = rec;
+
+      const subjectId = findSubjectId(subject);
+      if (!subjectId) return;
+
+      const apiMonth = (isDesc || monthKey === "finalExam" || monthKey === "coursework") ? "final" : monthKey;
+      const groupKey = `${studentId}::${subjectId}::${term}::${apiMonth}`;
+
+      const reqBody = {
+        student_id: Number(studentId),
+        subject_id: subjectId,
+        term: term === "term1" ? "1" : "2",
+        month: apiMonth,
+      };
+      if (isDesc) {
+        reqBody.descriptive_grade = subjGrades.descriptiveGrade ?? null;
+      } else if (monthKey === "finalExam") {
+        reqBody.final_exam = subjGrades.finalExam;
+      } else if (monthKey === "coursework") {
+        reqBody.coursework = subjGrades.coursework;
+      } else {
+        const mObj = subjGrades[monthKey] || {};
+        reqBody.hw_grade = mObj.homework ?? 0;
+        reqBody.att_grade = mObj.attendance ?? 0;
+        reqBody.beh_grade = mObj.behavior ?? 0;
+        reqBody.oral_grade = mObj.oral ?? 0;
+        reqBody.wrt_grade = mObj.written ?? 0;
+      }
+
+      groupedPayloads.set(groupKey, {
+        studentName: stObj ? (stObj.name || stObj.name_ar || `#${studentId}`) : `#${studentId}`,
+        subject,
+        term,
+        monthKey,
+        payload: reqBody,
+      });
+    });
+
+    setDetailedGrades(mergedState);
+
+    const token = localStorage.getItem("auth_token");
+    const entries = Array.from(groupedPayloads.values());
+    if (!token || entries.length === 0) {
+      return Promise.resolve({ success: true, total: 0, failed: 0 });
+    }
+
+    // 2. Serialize bulk requests via queue to prevent concurrent conflicts
+    bulkQueueRef.current = bulkQueueRef.current.then(async () => {
+      setBulkSaveStatus({
+        state: "saving",
+        total: entries.length,
+        succeeded: 0,
+        failed: 0,
+        failedItems: [],
+        message: `جارٍ حفظ ${entries.length} سجل درجة في قاعدة البيانات...`,
+      });
+
+      const { totalSucceeded, failedItems } = await sendBulkPayloadItems(entries);
+      if (failedItems.length === 0) {
+        setBulkSaveStatus({
+          state: "saved",
+          total: entries.length,
+          succeeded: totalSucceeded,
+          failed: 0,
+          failedItems: [],
+          message: `✅ تم حفظ جميع الدرجات بنجاح (${totalSucceeded} سجل).`,
+        });
+      } else {
+        setBulkSaveStatus({
+          state: "error",
+          total: entries.length,
+          succeeded: totalSucceeded,
+          failed: failedItems.length,
+          failedItems,
+          message: `⚠️ تم حفظ ${totalSucceeded} سجل، وفشل حفظ ${failedItems.length} سجل.`,
+        });
+      }
+      return { success: failedItems.length === 0, total: entries.length, succeeded: totalSucceeded, failed: failedItems.length };
+    });
+
+    return bulkQueueRef.current;
+  }, [setDetailedGrades, sendBulkPayloadItems]);
+
+  const stageGradesLocalAction = useCallback((updates, students) => {
+    if (!Array.isArray(updates) || updates.length === 0) return;
+
+    setDetailedGrades((prev) => {
+      const merged = [...(prev || [])];
+      updates.forEach((u) => {
+        const { studentId, subject, term, monthKey, field, value } = u;
+        const isDesc = monthKey === "descriptiveGrade" || field === "descriptiveGrade";
+        const num = isDesc ? 0 : (value === "" ? 0 : (parseFloat(value) || 0));
+        const descVal = isDesc
+          ? (value === null || value === undefined || String(value).trim() === "" ? null : String(value).trim())
+          : null;
+
+        let idx = merged.findIndex((r) => r.studentId === studentId);
+        const stObj = (students || []).find((s) => s.id === studentId);
+        if (idx === -1) {
+          merged.push({
+            studentId,
+            studentName: stObj ? stObj.name : "",
+            grades: { term1: {}, term2: {} },
+          });
+          idx = merged.length - 1;
+        }
+        const record = { ...merged[idx] };
+        const updatedGrades = { ...(record.grades || {}) };
+        const termGrades = { ...(updatedGrades[term] || {}) };
+        const subjectGrades = termGrades[subject]
+          ? { ...termGrades[subject] }
+          : defaultDetailedGradeObj(0, 0, 0, 0, 0, 0);
+
+        if (isDesc) {
+          subjectGrades.descriptiveGrade = descVal;
+        } else if (monthKey === "finalExam") {
+          subjectGrades.finalExam = num;
+        } else {
+          subjectGrades[monthKey] = {
+            ...(subjectGrades[monthKey] || { homework: 0, attendance: 0, behavior: 0, oral: 0, written: 0 }),
+            [field]: num,
+          };
+        }
+        termGrades[subject] = subjectGrades;
+        updatedGrades[term] = termGrades;
+        record.grades = updatedGrades;
+        merged[idx] = record;
+      });
+      return merged;
+    });
+
+    setPendingGradeUpdates((prev) => {
+      const map = new Map();
+      prev.forEach((u) => map.set(`${u.studentId}|${u.subject}|${u.term}|${u.monthKey}|${u.field}`, u));
+      updates.forEach((u) => map.set(`${u.studentId}|${u.subject}|${u.term}|${u.monthKey}|${u.field}`, u));
+      return Array.from(map.values());
+    });
+  }, [setDetailedGrades]);
+
+  const commitPendingGradesAction = useCallback(async (students, subjects) => {
+    const items = pendingGradeUpdatesRef.current || [];
+    if (items.length === 0) return { success: true, total: 0, succeeded: 0, failed: 0 };
+    const res = await bulkSaveGradesAction(items, students, subjects);
+    if (res?.success) {
+      setPendingGradeUpdates([]);
+    }
+    return res;
+  }, [bulkSaveGradesAction]);
+
+  const clearPendingGradesAction = useCallback(() => {
+    setPendingGradeUpdates([]);
+  }, []);
+
+  const retryFailedBulkGradesAction = useCallback(() => {
+    const failedToRetry = bulkSaveStatus.failedItems || [];
+    if (failedToRetry.length === 0) return Promise.resolve();
+
+    bulkQueueRef.current = bulkQueueRef.current.then(async () => {
+      setBulkSaveStatus((prev) => ({
+        ...prev,
+        state: "saving",
+        message: `⏳ جارٍ إعادة محاولة حفظ ${failedToRetry.length} سجل...`,
+      }));
+      const { totalSucceeded, failedItems } = await sendBulkPayloadItems(failedToRetry);
+      if (failedItems.length === 0) {
+        setBulkSaveStatus({
+          state: "saved",
+          total: failedToRetry.length,
+          succeeded: totalSucceeded,
+          failed: 0,
+          failedItems: [],
+          message: `✅ تمت إعادة المحاولة وحفظ جميع السجلات المتبقية (${totalSucceeded}) بنجاح.`,
+        });
+      } else {
+        setBulkSaveStatus({
+          state: "error",
+          total: failedToRetry.length,
+          succeeded: totalSucceeded,
+          failed: failedItems.length,
+          failedItems,
+          message: `⚠️ لا يزال هناك ${failedItems.length} سجل فشل حفظه.`,
+        });
+      }
+    });
+
+    return bulkQueueRef.current;
+  }, [bulkSaveStatus.failedItems, sendBulkPayloadItems]);
+
   const syncGeneralGradesAction = useCallback((studentId) => {
     const record = detailedGrades.find((r) => r.studentId === studentId);
     if (!record) return;
@@ -945,38 +1270,49 @@ export const AppProvider = ({ children }) => {
     }));
   }, [setGrades]);
 
-  const fetchClassGrades = useCallback((classId) => {
+  const fetchClassGrades = useCallback((classId, force = false) => {
     const token = localStorage.getItem("auth_token");
     if (!token || !classId) return Promise.resolve([]);
     const numericId = String(classId).replace("class-", "");
-    return settingsService.getClassGrades(numericId)
-      .then((data) => {
-        if (data.success && Array.isArray(data.students)) {
-          const mappedStudents = data.students.map(s => ({
-            studentId: Number(s.studentId),
-            studentName: s.studentName || "",
-            // The backend (/api/grades/class/{id}) already returns grades as a
-            // pre-processed nested object: { term1: { Subject: { m1, m2, m3, finalExam } } }
-            // Use it directly — do NOT iterate it as a flat array.
-            grades: s.grades || {},
-          }));
+    const academicYearId = localStorage.getItem("selected_academic_year_id") || "default";
+    const queryKey = ['classGrades', academicYearId, numericId];
+
+    const fetcher = async () => {
+      const data = await settingsService.getClassGrades(numericId);
+      if (data.success && Array.isArray(data.students)) {
+        return data.students.map(s => ({
+          studentId: Number(s.studentId),
+          studentName: s.studentName || "",
+          grades: s.grades || {},
+        }));
+      }
+      return [];
+    };
+
+    const promise = force
+      ? queryClient.fetchQuery({ queryKey, queryFn: fetcher })
+      : queryClient.ensureQueryData({ queryKey, queryFn: fetcher, staleTime: 60 * 1000 });
+
+    return promise
+      .then((mappedStudents) => {
+        if (mappedStudents.length > 0) {
           setDetailedGrades((prev) => {
-            const incomingIds = mappedStudents.map(s => Number(s.studentId));
-            const filtered = prev.filter(r => !incomingIds.includes(Number(r.studentId)));
+            const incomingIds = new Set(mappedStudents.map(s => Number(s.studentId)));
+            const filtered = prev.filter(r => !incomingIds.has(Number(r.studentId)));
             return [
               ...filtered,
               ...mappedStudents
             ];
           });
-          return mappedStudents;
         }
-        return [];
+        return mappedStudents;
       })
       .catch((err) => {
         console.error("Error fetching class grades:", err);
         return [];
       });
   }, [setDetailedGrades]);
+
 
   const appContextValue = useMemo(() => ({
     lang,
@@ -1011,6 +1347,14 @@ export const AppProvider = ({ children }) => {
     handleUpdateSubmissionStatus: handleUpdateSubmissionStatusAction,
     getStudentDetailedGrades,
     handleDetailedGradeChange: handleDetailedGradeChangeAction,
+    bulkSaveStatus,
+    bulkSaveGrades: bulkSaveGradesAction,
+    pendingGradeUpdates,
+    stageGradesLocal: stageGradesLocalAction,
+    commitPendingGrades: commitPendingGradesAction,
+    clearPendingGrades: clearPendingGradesAction,
+    retryFailedBulkGrades: retryFailedBulkGradesAction,
+    clearBulkSaveStatus: clearBulkSaveStatusAction,
     syncGeneralGrades: syncGeneralGradesAction,
     handleDeleteAssignment: handleDeleteAssignmentAction,
     handleDeleteAllAssignments: handleDeleteAllAssignmentsAction,
@@ -1055,6 +1399,14 @@ export const AppProvider = ({ children }) => {
     handleUpdateSubmissionStatusAction,
     getStudentDetailedGrades,
     handleDetailedGradeChangeAction,
+    bulkSaveStatus,
+    bulkSaveGradesAction,
+    pendingGradeUpdates,
+    stageGradesLocalAction,
+    commitPendingGradesAction,
+    clearPendingGradesAction,
+    retryFailedBulkGradesAction,
+    clearBulkSaveStatusAction,
     syncGeneralGradesAction,
     handleDeleteAssignmentAction,
     handleDeleteAllAssignmentsAction,

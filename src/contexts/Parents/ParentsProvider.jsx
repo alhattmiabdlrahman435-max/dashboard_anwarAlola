@@ -1,101 +1,133 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useContext, useMemo } from 'react';
+import { useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { ParentsContext } from './ParentsContext';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../Auth/useAuth';
+import { AcademicYearContext } from '../AcademicYear/AcademicYearContext';
 import { parentsService } from '../../services/parents/parents.service';
 
 export default function ParentsProvider({ children }) {
   const { lang, setToastMessage } = useApp();
   const { isAuthenticated } = useAuth();
+  const academicYearId = useContext(AcademicYearContext)?.selectedYearId || localStorage.getItem('selected_academic_year_id') || 'default';
+  const queryClient = useQueryClient();
 
-  const [parentUsers, setParentUsers] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [isStale, setIsStale] = useState(true);
-  const [parentsPagination, setParentsPagination] = useState({
-    total: 0, lastPage: 1, from: 0, to: 0, currentPage: 1, perPage: 20,
+  const [activeParentsQuery, setActiveParentsQuery] = useState('?page=1&per_page=20');
+  const [hasRequestedParents, setHasRequestedParents] = useState(false);
+
+  const parentsQueryKey = useMemo(
+    () => ['parents', academicYearId, activeParentsQuery],
+    [academicYearId, activeParentsQuery]
+  );
+
+  const mapParentsPayload = useCallback((data) => {
+    const rawList = data?.parents ?? data?.data ?? [];
+    const mapped = (Array.isArray(rawList) ? rawList : []).map((p) => ({
+      id: p.id,
+      nationalId: p.national_id,
+      name: p.name_ar || p.name,
+      nameEn: p.name_en || p.name,
+      phone: p.phone,
+      username: p.username,
+      password: 'parent_password123',
+      photo: p.photo_url || '🧔',
+      children: (p.children || []).map(c => ({
+        id: c.id,
+        name: c.name_ar || c.name,
+        nameEn: c.name_en || c.nameEn || c.name_ar || c.name,
+        grade: c.grade,
+        gradeEn: c.gradeEn || c.grade,
+        section: c.section,
+        sectionEn: c.sectionEn || c.section,
+        status: c.status || 'absent',
+        photo: c.photo || '👨‍🎓',
+        parentNationalId: c.parentNationalId || p.national_id,
+      })),
+    }));
+    const pg = data?.pagination || data?.meta || {};
+    return {
+      parents: mapped,
+      pagination: {
+        total: pg.total ?? data?.total ?? mapped.length,
+        lastPage: pg.last_page ?? data?.last_page ?? 1,
+        from: pg.from ?? data?.from ?? (mapped.length > 0 ? 1 : 0),
+        to: pg.to ?? data?.to ?? mapped.length,
+        currentPage: pg.current_page ?? data?.current_page ?? 1,
+        perPage: pg.per_page ?? data?.per_page ?? mapped.length,
+      },
+    };
+  }, []);
+
+  const parentsQuery = useQuery({
+    queryKey: parentsQueryKey,
+    queryFn: async ({ signal }) => {
+      const data = await parentsService.getParents(activeParentsQuery, { signal });
+      if (!data?.success) {
+        throw new Error(data?.message || 'تعذر تحميل بيانات أولياء الأمور');
+      }
+      return mapParentsPayload(data);
+    },
+    placeholderData: keepPreviousData,
+    enabled: Boolean(isAuthenticated && hasRequestedParents),
   });
 
-  const fetchRequestRef = useRef(0);
-  const abortRef = useRef(null);
-  const lastParentsQueryRef = useRef(null);
-  const stateRef = useRef({ isStale: true, count: 0 });
-  stateRef.current = { isStale, count: parentUsers.length };
+  const parentUsers = useMemo(() => parentsQuery.data?.parents || [], [parentsQuery.data]);
+  const parentsPagination = parentsQuery.data?.pagination || {
+    total: 0, lastPage: 1, from: 0, to: 0, currentPage: 1, perPage: 20,
+  };
+  const loading = !parentsQuery.data && !parentsQuery.isError;
+  const parentsError = parentsQuery.isError;
+  const refetchParents = parentsQuery.refetch;
+
+  const setParentUsers = useCallback(
+    (updater) => {
+      queryClient.setQueryData(parentsQueryKey, (prev) => {
+        const base = prev || mapParentsPayload({});
+        const nextParents = typeof updater === 'function' ? updater(base.parents) : updater;
+        return { ...base, parents: nextParents };
+      });
+    },
+    [queryClient, parentsQueryKey, mapParentsPayload]
+  );
 
   const fetchParents = useCallback((arg) => {
-    const isForce = arg === true;
-    const isQueryString = typeof arg === 'string';
-    const queryString = isQueryString ? arg : '?page=1&per_page=20';
+    let isForce = false;
+    let nextQuery = null;
+
+    if (arg && typeof arg === 'object' && !Array.isArray(arg)) {
+      isForce = Boolean(arg.force);
+      if (typeof arg.query === 'string' && arg.query.startsWith('?')) {
+        nextQuery = arg.query;
+      }
+    } else if (arg === true) {
+      isForce = true;
+    } else if (typeof arg === 'string' && arg.startsWith('?')) {
+      nextQuery = arg;
+    }
 
     const activeToken = localStorage.getItem('auth_token');
-    if (!activeToken) return;
+    if (!activeToken) return Promise.resolve();
 
-    if (!isForce && !stateRef.current.isStale && stateRef.current.count > 0 && lastParentsQueryRef.current === queryString) {
-      return;
+    const targetQuery = nextQuery || activeParentsQuery;
+    if (nextQuery && nextQuery !== activeParentsQuery) {
+      setActiveParentsQuery(nextQuery);
     }
+    setHasRequestedParents(true);
 
-    if (abortRef.current && lastParentsQueryRef.current !== queryString) {
-      abortRef.current.abort();
+    if (isForce) {
+      return queryClient.invalidateQueries({ queryKey: ['parents'] });
     }
-    const controller = new AbortController();
-    abortRef.current = controller;
-    lastParentsQueryRef.current = queryString;
-
-    const reqId = ++fetchRequestRef.current;
-    setLoading(true);
-    parentsService.getParents(queryString)
-      .then((data) => {
-        if (controller.signal.aborted) return;
-        if (reqId !== fetchRequestRef.current) return;
-        if (!localStorage.getItem('auth_token')) return;
-        if (data.success) {
-          const mapped = (data.parents || []).map((p) => ({
-            id: p.id,
-            nationalId: p.national_id,
-            name: p.name_ar || p.name,
-            nameEn: p.name_en || p.name,
-            phone: p.phone,
-            username: p.username,
-            password: 'parent_password123',
-            photo: p.photo_url || '🧔',
-            children: (p.children || []).map(c => ({
-              id: c.id,
-              name: c.name_ar || c.name,
-              nameEn: c.name_en || c.nameEn || c.name_ar || c.name,
-              grade: c.grade,
-              gradeEn: c.gradeEn || c.grade,
-              section: c.section,
-              sectionEn: c.sectionEn || c.section,
-              status: c.status || 'absent',
-              photo: c.photo || '👨‍🎓',
-              parentNationalId: c.parentNationalId || p.national_id,
-            })),
-          }));
-          setParentUsers(mapped);
-          setIsStale(false);
-          const pg = data.pagination || data.meta || {};
-          setParentsPagination({
-            total:       pg.total        ?? data.total        ?? mapped.length,
-            lastPage:    pg.last_page    ?? data.last_page    ?? 1,
-            from:        pg.from         ?? data.from         ?? 1,
-            to:          pg.to           ?? data.to           ?? mapped.length,
-            currentPage: pg.current_page ?? data.current_page ?? 1,
-            perPage:     pg.per_page     ?? data.per_page     ?? mapped.length,
-          });
+    return queryClient.ensureQueryData({
+      queryKey: ['parents', academicYearId, targetQuery],
+      queryFn: async ({ signal }) => {
+        const data = await parentsService.getParents(targetQuery, { signal });
+        if (!data?.success) {
+          throw new Error(data?.message || 'تعذر تحميل بيانات أولياء الأمور');
         }
-      })
-      .catch((err) => {
-        if (err.name === 'AbortError' || controller.signal.aborted) return;
-        if (reqId !== fetchRequestRef.current) return;
-        lastParentsQueryRef.current = null;
-        console.error('Error fetching parents:', err);
-      })
-      .finally(() => {
-        if (reqId === fetchRequestRef.current) {
-          setLoading(false);
-          abortRef.current = null;
-        }
-      });
-  }, []);
+        return mapParentsPayload(data);
+      },
+    });
+  }, [activeParentsQuery, academicYearId, mapParentsPayload, queryClient]);
 
   const handleAddParent = useCallback((newParent) => {
     const token = localStorage.getItem("auth_token");
@@ -260,15 +292,17 @@ export default function ParentsProvider({ children }) {
 
   useEffect(() => {
     if (!isAuthenticated) {
-      setParentUsers([]);
-      setIsStale(true);
+      queryClient.removeQueries({ queryKey: ['parents'] });
+      setHasRequestedParents(false);
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, queryClient]);
 
   const parentsContextValue = useMemo(() => ({
     parentUsers,
     setParentUsers,
     loading,
+    parentsError,
+    refetchParents,
     fetchParents,
     parentsPagination,
     handleAddParent,
@@ -276,7 +310,10 @@ export default function ParentsProvider({ children }) {
     handleDeleteParent,
   }), [
     parentUsers,
+    setParentUsers,
     loading,
+    parentsError,
+    refetchParents,
     fetchParents,
     parentsPagination,
     handleAddParent,

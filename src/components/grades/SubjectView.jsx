@@ -1,10 +1,11 @@
-import { memo, useCallback, useMemo } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { useStudents } from '../../contexts/Students/useStudents';
 import { useSubjects } from '../../contexts/Subjects/useSubjects';
 import { useClasses } from '../../contexts/Classes/useClasses';
 import { calculateMonthTotal, getGradeDistribution } from '../../utils/gradesHelper';
 import GradeInput from './GradeInput';
+import { getCompatibleLeftFields, formatFillLeftMessage } from '../../utils/gradeFillHelpers';
 
 const DESCRIPTIVE_OPTIONS = ['ممتاز', 'جيد جداً', 'جيد', 'مقبول', 'ضعيف'];
 
@@ -22,6 +23,10 @@ const SubjectView = memo(function SubjectView() {
     detailedGrades,
     getStudentDetailedGrades,
     handleDetailedGradeChange: handleDetailedGradeChangeContext,
+    bulkSaveGrades,
+    stageGradesLocal,
+    commitPendingGrades,
+    pendingGradeUpdates,
     syncGeneralGrades,
     setToastMessage,
     selectedGradeStudentId,
@@ -33,10 +38,46 @@ const SubjectView = memo(function SubjectView() {
   const { students } = useStudents();
   const { subjects } = useSubjects();
   const { classes } = useClasses();
+  const [activePeriodKey, setActivePeriodKey] = useState(null);
 
   const handleDetailedGradeChange = useCallback((studentId, subject, term, monthKey, field, val) => {
     handleDetailedGradeChangeContext(studentId, subject, term, monthKey, field, val, students, subjects);
   }, [handleDetailedGradeChangeContext, students, subjects]);
+
+  const handleSubjectFillDown = useCallback((startMonthIdx, field, val) => {
+    const months = ['m1', 'm2', 'm3'];
+    const updates = [];
+    for (let i = startMonthIdx + 1; i < months.length; i++) {
+      updates.push({
+        studentId: selectedGradeStudentId,
+        subject: selectedGradeSubject,
+        term: selectedGradeTerm,
+        monthKey: months[i],
+        field,
+        value: val,
+      });
+    }
+    if (updates.length > 0) {
+      stageGradesLocal?.(updates, students);
+    }
+    setToastMessage?.(`⬇️ تم تعبئة (${val}) للأشهر التالية (${updates.length} شهر) — اضغط «حفظ الدرجات المدخلة» للحفظ.`);
+  }, [selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm, stageGradesLocal, students, setToastMessage]);
+
+  const handleSubjectFillLeft = useCallback((monthKey, startField, val) => {
+    const { compatible, skipped } = getCompatibleLeftFields(startField, val);
+    const updates = compatible.map((c) => ({
+      studentId: selectedGradeStudentId,
+      subject: selectedGradeSubject,
+      term: selectedGradeTerm,
+      monthKey,
+      field: c.field,
+      value: val,
+    }));
+    if (updates.length > 0) {
+      stageGradesLocal?.(updates, students);
+    }
+    setToastMessage?.(`${formatFillLeftMessage(val, updates.length, skipped)} — اضغط «حفظ الدرجات المدخلة» للحفظ.`);
+  }, [selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm, stageGradesLocal, students, setToastMessage]);
 
   const student = students.find(s => s.id === selectedGradeStudentId);
   const studentClassObj = useMemo(() => {
@@ -116,13 +157,19 @@ const SubjectView = memo(function SubjectView() {
           </thead>
           <tbody>
             {/* Month 1 */}
-            <tr>
-              <td className="sticky-col-name" style={{ fontWeight: 'bold', textAlign: 'right' }}>{t.m1Label}</td>
+            <tr
+              className={activePeriodKey === 'm1' ? 'active-student-row' : ''}
+              onClick={() => setActivePeriodKey('m1')}
+              onFocusCapture={() => setActivePeriodKey('m1')}
+            >
+              <td className="sticky-col-name" style={{ fontWeight: 'bold', textAlign: 'right', cursor: 'pointer' }}>{t.m1Label}</td>
               <td>
                 <GradeInput 
                   min="0" max="15" 
                   value={gradesData.m1.homework}
                   onChange={(val) => handleDetailedGradeChange(selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm, 'm1', 'homework', val)}
+                  onFillDown={(val) => handleSubjectFillDown(0, 'homework', val)}
+                  onFillLeft={(val) => handleSubjectFillLeft('m1', 'homework', val)}
                   disabled={!canAction('detailedGrades', 'update')}
                 />
               </td>
@@ -131,6 +178,8 @@ const SubjectView = memo(function SubjectView() {
                   min="0" max="15" 
                   value={gradesData.m1.attendance}
                   onChange={(val) => handleDetailedGradeChange(selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm, 'm1', 'attendance', val)}
+                  onFillDown={(val) => handleSubjectFillDown(0, 'attendance', val)}
+                  onFillLeft={(val) => handleSubjectFillLeft('m1', 'attendance', val)}
                   disabled={!canAction('detailedGrades', 'update')}
                 />
               </td>
@@ -139,6 +188,8 @@ const SubjectView = memo(function SubjectView() {
                   min="0" max="10" 
                   value={gradesData.m1.behavior}
                   onChange={(val) => handleDetailedGradeChange(selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm, 'm1', 'behavior', val)}
+                  onFillDown={(val) => handleSubjectFillDown(0, 'behavior', val)}
+                  onFillLeft={(val) => handleSubjectFillLeft('m1', 'behavior', val)}
                   disabled={!canAction('detailedGrades', 'update')}
                 />
               </td>
@@ -147,6 +198,8 @@ const SubjectView = memo(function SubjectView() {
                   min="0" max="10" 
                   value={gradesData.m1.oral}
                   onChange={(val) => handleDetailedGradeChange(selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm, 'm1', 'oral', val)}
+                  onFillDown={(val) => handleSubjectFillDown(0, 'oral', val)}
+                  onFillLeft={(val) => handleSubjectFillLeft('m1', 'oral', val)}
                   disabled={!canAction('detailedGrades', 'update')}
                 />
               </td>
@@ -155,6 +208,7 @@ const SubjectView = memo(function SubjectView() {
                   min="0" max="50" 
                   value={gradesData.m1.written}
                   onChange={(val) => handleDetailedGradeChange(selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm, 'm1', 'written', val)}
+                  onFillDown={(val) => handleSubjectFillDown(0, 'written', val)}
                   disabled={!canAction('detailedGrades', 'update')}
                 />
               </td>
@@ -162,13 +216,19 @@ const SubjectView = memo(function SubjectView() {
             </tr>
             
             {/* Month 2 */}
-            <tr>
-              <td className="sticky-col-name" style={{ fontWeight: 'bold', textAlign: 'right' }}>{t.m2Label}</td>
+            <tr
+              className={activePeriodKey === 'm2' ? 'active-student-row' : ''}
+              onClick={() => setActivePeriodKey('m2')}
+              onFocusCapture={() => setActivePeriodKey('m2')}
+            >
+              <td className="sticky-col-name" style={{ fontWeight: 'bold', textAlign: 'right', cursor: 'pointer' }}>{t.m2Label}</td>
               <td>
                 <GradeInput 
                   min="0" max="15" 
                   value={gradesData.m2.homework}
                   onChange={(val) => handleDetailedGradeChange(selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm, 'm2', 'homework', val)}
+                  onFillDown={(val) => handleSubjectFillDown(1, 'homework', val)}
+                  onFillLeft={(val) => handleSubjectFillLeft('m2', 'homework', val)}
                   disabled={!canAction('detailedGrades', 'update')}
                 />
               </td>
@@ -177,6 +237,8 @@ const SubjectView = memo(function SubjectView() {
                   min="0" max="15" 
                   value={gradesData.m2.attendance}
                   onChange={(val) => handleDetailedGradeChange(selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm, 'm2', 'attendance', val)}
+                  onFillDown={(val) => handleSubjectFillDown(1, 'attendance', val)}
+                  onFillLeft={(val) => handleSubjectFillLeft('m2', 'attendance', val)}
                   disabled={!canAction('detailedGrades', 'update')}
                 />
               </td>
@@ -185,6 +247,8 @@ const SubjectView = memo(function SubjectView() {
                   min="0" max="10" 
                   value={gradesData.m2.behavior}
                   onChange={(val) => handleDetailedGradeChange(selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm, 'm2', 'behavior', val)}
+                  onFillDown={(val) => handleSubjectFillDown(1, 'behavior', val)}
+                  onFillLeft={(val) => handleSubjectFillLeft('m2', 'behavior', val)}
                   disabled={!canAction('detailedGrades', 'update')}
                 />
               </td>
@@ -193,6 +257,8 @@ const SubjectView = memo(function SubjectView() {
                   min="0" max="10" 
                   value={gradesData.m2.oral}
                   onChange={(val) => handleDetailedGradeChange(selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm, 'm2', 'oral', val)}
+                  onFillDown={(val) => handleSubjectFillDown(1, 'oral', val)}
+                  onFillLeft={(val) => handleSubjectFillLeft('m2', 'oral', val)}
                   disabled={!canAction('detailedGrades', 'update')}
                 />
               </td>
@@ -201,6 +267,7 @@ const SubjectView = memo(function SubjectView() {
                   min="0" max="50" 
                   value={gradesData.m2.written}
                   onChange={(val) => handleDetailedGradeChange(selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm, 'm2', 'written', val)}
+                  onFillDown={(val) => handleSubjectFillDown(1, 'written', val)}
                   disabled={!canAction('detailedGrades', 'update')}
                 />
               </td>
@@ -208,13 +275,18 @@ const SubjectView = memo(function SubjectView() {
             </tr>
 
             {/* Month 3 */}
-            <tr>
-              <td className="sticky-col-name" style={{ fontWeight: 'bold', textAlign: 'right' }}>{t.m3Label}</td>
+            <tr
+              className={activePeriodKey === 'm3' ? 'active-student-row' : ''}
+              onClick={() => setActivePeriodKey('m3')}
+              onFocusCapture={() => setActivePeriodKey('m3')}
+            >
+              <td className="sticky-col-name" style={{ fontWeight: 'bold', textAlign: 'right', cursor: 'pointer' }}>{t.m3Label}</td>
               <td>
                 <GradeInput 
                   min="0" max="15" 
                   value={gradesData.m3.homework}
                   onChange={(val) => handleDetailedGradeChange(selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm, 'm3', 'homework', val)}
+                  onFillLeft={(val) => handleSubjectFillLeft('m3', 'homework', val)}
                   disabled={!canAction('detailedGrades', 'update')}
                 />
               </td>
@@ -223,6 +295,7 @@ const SubjectView = memo(function SubjectView() {
                   min="0" max="15" 
                   value={gradesData.m3.attendance}
                   onChange={(val) => handleDetailedGradeChange(selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm, 'm3', 'attendance', val)}
+                  onFillLeft={(val) => handleSubjectFillLeft('m3', 'attendance', val)}
                   disabled={!canAction('detailedGrades', 'update')}
                 />
               </td>
@@ -231,6 +304,7 @@ const SubjectView = memo(function SubjectView() {
                   min="0" max="10" 
                   value={gradesData.m3.behavior}
                   onChange={(val) => handleDetailedGradeChange(selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm, 'm3', 'behavior', val)}
+                  onFillLeft={(val) => handleSubjectFillLeft('m3', 'behavior', val)}
                   disabled={!canAction('detailedGrades', 'update')}
                 />
               </td>
@@ -239,6 +313,7 @@ const SubjectView = memo(function SubjectView() {
                   min="0" max="10" 
                   value={gradesData.m3.oral}
                   onChange={(val) => handleDetailedGradeChange(selectedGradeStudentId, selectedGradeSubject, selectedGradeTerm, 'm3', 'oral', val)}
+                  onFillLeft={(val) => handleSubjectFillLeft('m3', 'oral', val)}
                   disabled={!canAction('detailedGrades', 'update')}
                 />
               </td>
@@ -341,13 +416,17 @@ const SubjectView = memo(function SubjectView() {
       <button 
         className="btn-filled" 
         style={{ alignSelf: 'flex-end', marginTop: 'var(--space-md)' }}
-        onClick={() => {
+        onClick={async () => {
+          if (pendingGradeUpdates?.length > 0) {
+            const res = await commitPendingGrades?.(students, subjects);
+            if (res && res.success === false) return;
+          }
           syncGeneralGrades(selectedGradeStudentId);
           setToastMessage(t.gradesSaveSuccess);
           setTimeout(() => setToastMessage(''), 3000);
         }}
       >
-        💾 {t.saveGradesBtn}
+        💾 {t.saveGradesBtn}{pendingGradeUpdates?.length > 0 ? ` (${pendingGradeUpdates.length})` : ''}
       </button>
       </>
       )}

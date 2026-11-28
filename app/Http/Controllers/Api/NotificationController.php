@@ -57,11 +57,13 @@ class NotificationController extends Controller implements HasMiddleware
                   });
             });
         } else {
-            // Admins/Supervisors: Exclude transactional notifications meant for parent/teacher mobile apps.
-            // - type 'alert', 'attendance', 'excuse_status' are for mobile apps only.
-            // - notifications with teacher_id set are private feedback for that teacher only.
+            // Admins/Supervisors: Exclude transactional notifications meant for parent/teacher mobile apps,
+            // while keeping admin-sent notifications to teachers visible for receipt tracking.
             $query->whereNotIn('type', ['alert', 'attendance', 'excuse_status'])
-                  ->whereNull('teacher_id');
+                  ->where(function ($w) {
+                      $w->whereNull('teacher_id')
+                        ->orWhere('source', Notification::SOURCE_ADMIN);
+                  });
 
             $scopedClassIds = PermissionService::getScopedClassIds($user, 'communications');
             if ($scopedClassIds !== null) {
@@ -147,11 +149,36 @@ class NotificationController extends Controller implements HasMiddleware
         // ولي الأمر والمعلم: "مقروء" خاص بكل شخص (قراءة أحدهم لا تؤثر على غيره)
         $perUserRead = Notification::tracksReadPerUser($user);
         if ($perUserRead) {
-            $query->withExists(['reads as read_by_me' => fn($q) => $q->where('user_id', $user->id)]);
+            $query->withExists(['reads as read_by_me' => fn($q) => $q->where('user_id', $user->id)->whereNotNull('read_at')]);
+        } else {
+            $query->withCount([
+                'reads as delivered_count' => fn($q) => $q->where(fn($w) => $w->whereNotNull('delivered_at')->orWhereNotNull('read_at')),
+                'reads as read_count' => fn($q) => $q->whereNotNull('read_at'),
+            ])->with(['reads' => fn($q) => $q->whereNotNull('read_at')->with('user:id,name,role')->latest('read_at')->limit(5)]);
         }
 
         $perPage = (int) $request->input('per_page', 20);
         $paginator = $query->paginate($perPage);
+
+        // عند جلب الإشعارات من تطبيق ولي الأمر أو المعلم، نسجل تلقائياً وصولها (delivered_at)
+        if ($perUserRead && $paginator->getCollection()->isNotEmpty()) {
+            $now = now();
+            $notifIds = $paginator->getCollection()->pluck('id')->all();
+            $existingIds = \App\Models\NotificationRead::where('user_id', $user->id)
+                ->whereIn('notification_id', $notifIds)
+                ->pluck('notification_id')
+                ->all();
+            $missingIds = array_diff($notifIds, $existingIds);
+            if (!empty($missingIds)) {
+                $rows = array_map(fn($nid) => [
+                    'notification_id' => $nid,
+                    'user_id' => $user->id,
+                    'delivered_at' => $now,
+                    'read_at' => null,
+                ], $missingIds);
+                \App\Models\NotificationRead::insertOrIgnore($rows);
+            }
+        }
 
         $notifications = $paginator->getCollection()->map(function($notif) use ($request, $perUserRead) {
             // Map back to legacy target_type format to support frontend if it inspects them
@@ -185,6 +212,20 @@ class NotificationController extends Controller implements HasMiddleware
             $teacherNameEn = $notif->teacher ? $notif->teacher->name : null;
             $className = $notif->schoolClass ? ($notif->schoolClass->name_ar ?: $notif->schoolClass->name_en) : null;
 
+            $deliveredCount = (int) ($notif->delivered_count ?? 0);
+            $readCount = (int) ($notif->read_count ?? 0);
+            $receiptStatus = ($readCount > 0 || (bool) $notif->is_read)
+                ? 'read'
+                : ($deliveredCount > 0 ? 'delivered' : 'sent');
+            $readers = !$perUserRead
+                ? $notif->reads->map(fn($r) => [
+                    'user_id' => $r->user_id,
+                    'name' => $r->user?->name ?? 'مستخدم',
+                    'role' => $r->user?->role ?? '',
+                    'read_at' => $r->read_at,
+                ])->values()->all()
+                : [];
+
             return [
                 'id' => $notif->id,
                 'title' => $notif->title,
@@ -195,6 +236,10 @@ class NotificationController extends Controller implements HasMiddleware
                 'is_read' => $perUserRead
                     ? ((bool) $notif->is_read || (bool) $notif->read_by_me)
                     : (bool) $notif->is_read,
+                'receipt_status' => $receiptStatus,
+                'delivered_count' => $deliveredCount,
+                'read_count' => $readCount,
+                'readers' => $readers,
                 'target_type' => $targetType,
                 'target_id' => $targetId,
                 'student_id' => $notif->student_id,
@@ -232,7 +277,21 @@ class NotificationController extends Controller implements HasMiddleware
             'target_id' => 'nullable|integer|required_if:target_type,by_class,specific_teacher',
             'student_ids' => 'nullable|array',
             'student_ids.*' => 'integer',
+            'image' => 'nullable|image|mimes:jpg,jpeg,png,gif,webp|max:10240',
+            'attachment' => 'nullable|file|mimes:jpg,jpeg,png,gif,webp,pdf|max:10240',
+            'attachment_url' => 'nullable|string|max:1000',
         ]);
+
+        $attachmentUrl = $request->input('attachment_url') ?: null;
+        $uploadedFile = $request->file('image') ?: $request->file('attachment');
+        if ($uploadedFile) {
+            $dest = public_path('uploads/notifications');
+            \Illuminate\Support\Facades\File::ensureDirectoryExists($dest);
+            $ext = strtolower($uploadedFile->getClientOriginalExtension() ?: 'jpg');
+            $filename = \Illuminate\Support\Str::uuid() . '.' . $ext;
+            $uploadedFile->move($dest, $filename);
+            $attachmentUrl = url('uploads/notifications/' . $filename);
+        }
 
         $studentIds = [];
         if ($request->target_type === 'by_student') {
@@ -292,6 +351,7 @@ class NotificationController extends Controller implements HasMiddleware
                     'student_id' => $st->id,
                     'class_id' => $st->class_id,
                     'teacher_id' => null,
+                    'attachment_url' => $attachmentUrl,
                 ]);
                 $createdNotifications[] = $notif;
                 \App\Events\NotificationsChanged::safeDispatch('created', $notif->id);
@@ -305,6 +365,7 @@ class NotificationController extends Controller implements HasMiddleware
                         [
                             'type' => 'notifications',
                             'id' => (string)$notif->id,
+                            'image_url' => $attachmentUrl ?? '',
                         ]
                     );
                 }
@@ -350,6 +411,7 @@ class NotificationController extends Controller implements HasMiddleware
             'student_id' => $studentId,
             'class_id' => $classId,
             'teacher_id' => $teacherId,
+            'attachment_url' => $attachmentUrl,
         ]);
 
         // تحديث فوري للتطبيقات المفتوحة عبر WebSocket
@@ -366,6 +428,7 @@ class NotificationController extends Controller implements HasMiddleware
                 [
                     'type' => 'notifications',
                     'id' => (string)$notification->id,
+                    'image_url' => $attachmentUrl ?? '',
                 ]
             );
         }
@@ -377,6 +440,7 @@ class NotificationController extends Controller implements HasMiddleware
                 'id' => $notification->id,
                 'title' => $notification->title,
                 'content' => $notification->content,
+                'attachment_url' => $notification->attachment_url,
                 'target_type' => $request->target_type,
                 'target_id' => $request->target_id,
                 'created_at' => $notification->created_at,
@@ -555,17 +619,80 @@ class NotificationController extends Controller implements HasMiddleware
         return array_values($tokens);
     }
 
+    /** GET /notifications/student-receipts — حالة وصول وقراءة آخر إشعار نتيجة لكل طالب في فصل */
+    public function studentReceipts(Request $request)
+    {
+        $classId = (int) $request->input('class_id');
+        if (!$classId) {
+            return response()->json(['success' => true, 'receipts' => (object) []]);
+        }
+        $studentIds = Student::where('class_id', $classId)->pluck('id')->all();
+        if (empty($studentIds)) {
+            return response()->json(['success' => true, 'receipts' => (object) []]);
+        }
+        $notifs = Notification::whereIn('student_id', $studentIds)
+            ->where('source', Notification::SOURCE_GRADES)
+            ->withCount([
+                'reads as delivered_count' => fn($q) => $q->where(fn($w) => $w->whereNotNull('delivered_at')->orWhereNotNull('read_at')),
+                'reads as read_count' => fn($q) => $q->whereNotNull('read_at'),
+            ])
+            ->orderByDesc('id')
+            ->get(['id', 'student_id', 'is_read', 'created_at']);
+
+        $receipts = [];
+        foreach ($notifs as $n) {
+            $sid = (int) $n->student_id;
+            if (isset($receipts[$sid])) continue; // latest per student
+            $dc = (int) ($n->delivered_count ?? 0);
+            $rc = (int) ($n->read_count ?? 0);
+            $status = ($rc > 0 || (bool) $n->is_read) ? 'read' : ($dc > 0 ? 'delivered' : 'sent');
+            $receipts[$sid] = [
+                'notification_id' => $n->id,
+                'receipt_status' => $status,
+                'delivered_count' => $dc,
+                'read_count' => $rc,
+                'sent_at' => $n->created_at,
+            ];
+        }
+        return response()->json(['success' => true, 'receipts' => $receipts]);
+    }
+
+    public function delivered(Request $request, $id)
+    {
+        $notif = Notification::findOrFail($id);
+        $user = $request->user();
+
+        if (Notification::tracksReadPerUser($user)) {
+            $row = \App\Models\NotificationRead::firstOrNew([
+                'notification_id' => $notif->id,
+                'user_id' => $user->id,
+            ]);
+            if (!$row->delivered_at) {
+                $row->delivered_at = now();
+                $row->save();
+            }
+        }
+        return response()->json([
+            'success' => true,
+            'message' => 'تم تسجيل وصول الإشعار',
+        ]);
+    }
+
     public function read(Request $request, $id)
     {
         $notif = Notification::findOrFail($id);
         $user = $request->user();
 
         if (Notification::tracksReadPerUser($user)) {
-            // يُسجَّل لهذا المستخدم فقط
-            \App\Models\NotificationRead::firstOrCreate(
-                ['notification_id' => $notif->id, 'user_id' => $user->id],
-                ['read_at' => now()]
-            );
+            $row = \App\Models\NotificationRead::firstOrNew([
+                'notification_id' => $notif->id,
+                'user_id' => $user->id,
+            ]);
+            if (!$row->delivered_at) {
+                $row->delivered_at = now();
+            }
+            $row->read_at = now();
+            $row->save();
         } else {
             $notif->update(['is_read' => true]);
         }

@@ -1,8 +1,8 @@
 import { api } from '../api';
 
 export const classesService = {
-  getClasses: () => {
-    return api.get("/api/classes");
+  getClasses: (options = {}) => {
+    return api.get("/api/classes", options);
   },
 
   createClass: (payload) => {

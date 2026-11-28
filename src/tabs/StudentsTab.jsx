@@ -4,7 +4,7 @@ import { studentsService } from "../services/students/students.service";
 import { useState, useMemo, useEffect, useRef } from "react";
 import { useApp } from "../context/AppContext";
 import { useAuth } from "../contexts/Auth/useAuth";
-import { useStudents } from "../contexts/Students/useStudents";
+import { useStudents, useStudentsListQuery } from "../contexts/Students/useStudents";
 import { useClasses } from "../contexts/Classes/useClasses";
 import { useAllowedClasses } from "../hooks/useAllowedClasses";
 import { useParents } from "../contexts/Parents/useParents";
@@ -36,16 +36,12 @@ export default function StudentsTab() {
   const { allowedClasses } = useAllowedClasses("students");
   const { parentUsers, fetchParents } = useParents();
   const {
-    students,
-    studentsPagination,
-    statusCounts,
     setSelectedStudentForCard,
     setShowCardVisualizerModal,
     handleAddStudent,
     handleEditStudent,
     handleDeleteStudent,
     fetchStudents,
-    loading,
   } = useStudents();
   const { currentUser } = useAuth();
 
@@ -74,10 +70,14 @@ export default function StudentsTab() {
   const enrollmentStatusFilter = filters.enrollment_status || "all";
 
   const qs = buildQueryString();
-
-  useEffect(() => {
-    fetchStudents(qs);
-  }, [fetchStudents, qs]);
+  const {
+    students,
+    studentsPagination,
+    statusCounts,
+    loading,
+    isError: studentsError,
+    refetch: refetchStudents,
+  } = useStudentsListQuery(qs);
 
   useEffect(() => {
     fetchClasses();
@@ -980,7 +980,7 @@ export default function StudentsTab() {
           setImportWarnings(data.warnings);
         }
         setToastMessage(data.message);
-        fetchStudents(localStorage.getItem("auth_token"));
+        fetchStudents({ force: true });
       } else {
         setImportStatus(
           lang === "ar" ? "فشل استيراد البيانات" : "Import failed",
@@ -1445,23 +1445,23 @@ export default function StudentsTab() {
             {[
               {
                 key: "all",
-                ar: `الكل (${enrollmentStatusCounts.all})`,
-                en: `All (${enrollmentStatusCounts.all})`,
+                ar: `الكل (${loading ? "—" : enrollmentStatusCounts.all})`,
+                en: `All (${loading ? "—" : enrollmentStatusCounts.all})`,
               },
               {
                 key: "active",
-                ar: `النشطون (${enrollmentStatusCounts.active})`,
-                en: `Active (${enrollmentStatusCounts.active})`,
+                ar: `النشطون (${loading ? "—" : enrollmentStatusCounts.active})`,
+                en: `Active (${loading ? "—" : enrollmentStatusCounts.active})`,
               },
               {
                 key: "supplementary",
-                ar: `المكملون (${enrollmentStatusCounts.supplementary})`,
-                en: `Supplementary (${enrollmentStatusCounts.supplementary})`,
+                ar: `المكملون (${loading ? "—" : enrollmentStatusCounts.supplementary})`,
+                en: `Supplementary (${loading ? "—" : enrollmentStatusCounts.supplementary})`,
               },
               {
                 key: "graduated",
-                ar: `الخريجون (${enrollmentStatusCounts.graduated})`,
-                en: `Graduated (${enrollmentStatusCounts.graduated})`,
+                ar: `الخريجون (${loading ? "—" : enrollmentStatusCounts.graduated})`,
+                en: `Graduated (${loading ? "—" : enrollmentStatusCounts.graduated})`,
               },
               {
                 key: "withdrawn",
@@ -1502,7 +1502,37 @@ export default function StudentsTab() {
               </tr>
             </thead>
             <tbody>
-              {filteredStudents.length > 0 ? (
+              {loading ? (
+                <tr>
+                  <td colSpan="8" style={{ padding: "48px 24px", textAlign: "center" }}>
+                    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "10px", color: "var(--color-text-secondary)" }}>
+                      <RefreshCw size={26} className="spin" style={{ color: "var(--color-primary-ui)" }} />
+                      <span style={{ fontWeight: "700", fontSize: "14px" }}>
+                        {lang === "ar" ? "جارٍ تحميل سجل الطلاب..." : "Loading students roster..."}
+                      </span>
+                    </div>
+                  </td>
+                </tr>
+              ) : studentsError ? (
+                <tr>
+                  <td colSpan="8" style={{ padding: "48px 24px", textAlign: "center" }}>
+                    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
+                      <span style={{ fontSize: "28px" }}>⚠️</span>
+                      <span style={{ fontWeight: "700", fontSize: "14px", color: "#b91c1c" }}>
+                        {lang === "ar" ? "تعذر تحميل بيانات الطلاب. تحقق من الاتصال وأعد المحاولة." : "Failed to load students. Please try again."}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={() => refetchStudents?.()}
+                        style={{ padding: "6px 16px", fontSize: "13px" }}
+                      >
+                        🔄 {lang === "ar" ? "إعادة المحاولة" : "Retry"}
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ) : filteredStudents.length > 0 ? (
                 filteredStudents.map((student) => (
                   <tr key={student.id}>
                     <td

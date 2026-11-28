@@ -144,6 +144,7 @@ Route::middleware(['auth:sanctum', 'year.access', 'year.writable', 'year.policy'
     Route::post('/grades/excel/map-columns', [GradeExcelController::class, 'mapColumns']);
     Route::post('/grades/excel/reconcile', [GradeExcelController::class, 'reconcileData']);
     Route::post('/grades/excel/commit', [GradeExcelController::class, 'commitReconciliation']);
+    Route::get('/grades/top-students', [GradeController::class, 'topStudents']);
 
     // قسم الأرشيف: الاحصائية + بيانات الطلاب
     Route::get('/archive/statistics', [\App\Http\Controllers\Api\ArchiveController::class, 'statistics']);
@@ -173,8 +174,10 @@ Route::middleware(['auth:sanctum', 'year.access', 'year.writable', 'year.policy'
 
     // Notifications - الإشعارات
     Route::get('/notifications', [NotificationController::class, 'index']);
+    Route::get('/notifications/student-receipts', [NotificationController::class, 'studentReceipts']);
     Route::post('/notifications/send', [NotificationController::class, 'send']);
     Route::put('/notifications/read-all', [NotificationController::class, 'readAll']);
+    Route::put('/notifications/{id}/delivered', [NotificationController::class, 'delivered']);
     Route::put('/notifications/{id}/read', [NotificationController::class, 'read']);
     Route::put('/notifications/{id}', [NotificationController::class, 'update'])->whereNumber('id');
     Route::delete('/notifications-delete-all', [NotificationController::class, 'deleteAll']);

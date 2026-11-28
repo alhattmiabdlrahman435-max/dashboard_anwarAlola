@@ -1,8 +1,8 @@
 import { api } from '../api';
 
 export const subjectsService = {
-  getSubjects: () => {
-    return api.get("/api/subjects");
+  getSubjects: (options = {}) => {
+    return api.get("/api/subjects", options);
   },
   createSubject: (data) => {
     return api.post("/api/subjects", data);

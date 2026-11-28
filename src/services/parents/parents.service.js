@@ -1,8 +1,8 @@
 import { api } from '../api';
 
 export const parentsService = {
-  getParents: (queryString = '') => {
-    return api.get(`/api/parents${queryString}`);
+  getParents: (queryString = '', options = {}) => {
+    return api.get(`/api/parents${queryString}`, options);
   },
   
   createParent: (payload) => {

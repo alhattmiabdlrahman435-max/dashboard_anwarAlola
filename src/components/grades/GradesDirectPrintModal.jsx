@@ -457,9 +457,16 @@ export default function GradesDirectPrintModal({
       </div>
     `;
 
+    const formatArabicRank = (rank) => {
+      if (!rank || rank === '-') return '-';
+      const words = { 1: 'الأول', 2: 'الثاني', 3: 'الثالث', 4: 'الرابع', 5: 'الخامس' };
+      return words[rank] || String(rank);
+    };
+
     // Smart orientation: all multi-column class rosters or yearly wide certificates use Landscape automatically unless overridden
     const autoIsLandscape = !(
       activeTemplate === 'template_7_simple_blank' ||
+      (activeTemplate === 'template_2_monthly_sheet' && targetSubjectMode !== 'all') ||
       (activeTemplate === 'template_5_direct_result' && scopeType === 'student' && targetTerm !== 'yearly') ||
       (activeTemplate === 'template_6_official_certificate' && targetTerm !== 'yearly')
     );
@@ -706,7 +713,7 @@ export default function GradesDirectPrintModal({
 
         const sheetPrefix = targetMonth === 'm1' ? 'المحصلة الأولى' : (targetMonth === 'm2' ? 'المحصلة الثانية' : 'المحصلة الثالثة');
         bodyContentHtml = `
-          <div class="print-page fit-single-page">
+          <div class="print-page portrait-monthly-sheet">
             ${renderOfficialHeader(`<strong>${termLabel}</strong>`, `<strong>الشهر:</strong> ${targetMonthName} — ${subj}`)}
             <div class="meta-strip">
               <span><strong>نوع الكشف:</strong> كشف ${sheetPrefix} .. شهر ${targetMonthName} — مادة (${subj})</span>
@@ -715,22 +722,22 @@ export default function GradesDirectPrintModal({
               <span><strong>عدد الطلاب:</strong> ${sortedStudents.length} طالباً</span>
             </div>
             <div class="preview-scroll-wrapper">
-              <table class="roster-table">
+              <table class="roster-table portrait-monthly-table">
                 <thead>
                   <tr>
-                    <th class="sticky-print-col-1" style="width:3.5%;min-width:28px;">م</th>
-                    <th style="width:6.5%;min-width:52px;">رقم القيد</th>
-                    <th class="sticky-print-col-2" style="width:19%;min-width:140px;text-align:right;">اسم الطالب</th>
-                    ${scopeType === 'grade' ? `<th style="width:5%;min-width:40px;">الشعبة</th>` : ''}
-                    <th style="min-width:50px;"><span class="col-sub-term">الواجبات</span><span class="col-sub-num">(15)</span></th>
-                    <th style="min-width:50px;"><span class="col-sub-term">المواظبة</span><span class="col-sub-num">(15)</span></th>
-                    <th style="min-width:45px;"><span class="col-sub-term">السلوك</span><span class="col-sub-num">(10)</span></th>
-                    <th style="min-width:45px;"><span class="col-sub-term">الشفوي</span><span class="col-sub-num">(10)</span></th>
-                    <th style="min-width:50px;"><span class="col-sub-term">التحريري</span><span class="col-sub-num">(50)</span></th>
-                    <th style="min-width:58px;background:#f1f5f9;"><span class="col-sub-term">مجموع الشهر</span><span class="col-sub-num">(100)</span></th>
-                    <th style="min-width:58px;background:#dbeafe;color:#1e3a8a;"><span class="col-sub-term">محصلة الشهر</span><span class="col-sub-num">(20)</span></th>
-                    <th style="min-width:45px;"><span class="col-sub-term">التقدير</span></th>
-                    <th style="min-width:45px;"><span class="col-sub-term">الحالة</span></th>
+                    <th class="sticky-print-col-1" style="width:4%;">م</th>
+                    <th style="width:8%;">رقم القيد</th>
+                    <th class="sticky-print-col-2" style="width:24%;text-align:right;padding-right:6px;">اسم الطالب</th>
+                    ${scopeType === 'grade' ? `<th style="width:6%;">الشعبة</th>` : ''}
+                    <th style="width:6.5%;"><span class="col-sub-term">الواجبات</span><span class="col-sub-num">(15)</span></th>
+                    <th style="width:6.5%;"><span class="col-sub-term">المواظبة</span><span class="col-sub-num">(15)</span></th>
+                    <th style="width:6%;"><span class="col-sub-term">السلوك</span><span class="col-sub-num">(10)</span></th>
+                    <th style="width:6%;"><span class="col-sub-term">الشفوي</span><span class="col-sub-num">(10)</span></th>
+                    <th style="width:6.5%;"><span class="col-sub-term">التحريري</span><span class="col-sub-num">(50)</span></th>
+                    <th style="width:8.5%;background:#f1f5f9;"><span class="col-sub-term">مجموع الشهر</span><span class="col-sub-num">(100)</span></th>
+                    <th style="width:8.5%;background:#dbeafe;color:#1e3a8a;"><span class="col-sub-term">محصلة الشهر</span><span class="col-sub-num">(20)</span></th>
+                    <th style="width:8%;"><span class="col-sub-term">التقدير</span></th>
+                    <th style="width:7.5%;"><span class="col-sub-term">الحالة</span></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -865,18 +872,18 @@ export default function GradesDirectPrintModal({
               <span><strong>عدد الطلاب:</strong> ${sortedStudents.length} طالباً</span>
             </div>
             <div class="preview-scroll-wrapper">
-              <table class="roster-table">
+              <table class="roster-table ${!isLandscape ? 'portrait-all-subjects-table' : ''}">
                 <thead>
                   <tr>
-                    <th class="sticky-print-col-1" style="width:2.8%;min-width:28px;">م</th>
-                    <th style="width:5.2%;min-width:50px;">رقم القيد</th>
-                    <th class="sticky-print-col-2" style="width:16%;min-width:140px;text-align:right;">اسم الطالب</th>
-                    ${scopeType === 'grade' ? `<th style="width:4%;min-width:38px;">الشعبة</th>` : ''}
-                    ${activeSubjectsList.map(subj => `<th style="min-width:55px;"><span class="col-term-title">${subj}</span><span class="col-sub-num">(100)</span></th>`).join('')}
-                    <th style="min-width:55px;background:#f1f5f9;"><span class="col-sub-term">مجموع الشهر</span><span class="col-sub-num">(${maxSum})</span></th>
-                    <th style="min-width:55px;background:#dbeafe;color:#1e3a8a;"><span class="col-sub-term">محصلة الشهر</span><span class="col-sub-num">(20)</span></th>
-                    <th style="min-width:44px;"><span class="col-sub-term">المعدل</span><span class="col-sub-num">(%)</span></th>
-                    <th style="min-width:45px;"><span class="col-sub-term">التقدير</span></th>
+                    <th class="sticky-print-col-1" style="width:2.8%;${isLandscape ? 'min-width:28px;' : ''}">م</th>
+                    <th style="width:6%;${isLandscape ? 'min-width:50px;' : ''}">رقم القيد</th>
+                    <th class="sticky-print-col-2" style="width:16%;${isLandscape ? 'min-width:140px;' : ''}text-align:right;">اسم الطالب</th>
+                    ${scopeType === 'grade' ? `<th style="width:4%;${isLandscape ? 'min-width:38px;' : ''}">الشعبة</th>` : ''}
+                    ${activeSubjectsList.map(subj => `<th style="${isLandscape ? 'min-width:55px;' : 'padding:2px 1px;font-size:7.2px;'}"><span class="col-term-title" style="${!isLandscape ? 'font-size:7px!important;white-space:normal!important;' : ''}">${subj}</span><span class="col-sub-num">(100)</span></th>`).join('')}
+                    <th style="${isLandscape ? 'min-width:55px;' : 'width:5.5%;'}background:#f1f5f9;"><span class="col-sub-term">مجموع الشهر</span><span class="col-sub-num">(${maxSum})</span></th>
+                    <th style="${isLandscape ? 'min-width:55px;' : 'width:5.5%;'}background:#dbeafe;color:#1e3a8a;"><span class="col-sub-term">محصلة الشهر</span><span class="col-sub-num">(20)</span></th>
+                    <th style="${isLandscape ? 'min-width:44px;' : 'width:4.5%;'}"><span class="col-sub-term">المعدل</span><span class="col-sub-num">(%)</span></th>
+                    <th style="${isLandscape ? 'min-width:45px;' : 'width:5%;'}"><span class="col-sub-term">التقدير</span></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1241,11 +1248,18 @@ export default function GradesDirectPrintModal({
         return { st, triplets, grandTotalRounded, percentage, failedSubjCount };
       });
 
-      const sortedScores = [...studentRecords].map(r => r.grandTotalRounded).sort((a, b) => b - a);
+      // الترتيب حسب المجموع تنازلياً، ولا يُستخدم الاسم الأبجدي إلا لكسر التعادل عند تساوي الدرجات
+      studentRecords.sort((a, b) => {
+        if (b.grandTotalRounded !== a.grandTotalRounded) return b.grandTotalRounded - a.grandTotalRounded;
+        return String(a.st.name || '').localeCompare(String(b.st.name || ''), 'ar');
+      });
+
+      const uniqueTotals = [...new Set(studentRecords.filter(r => r.grandTotalRounded > 0).map(r => r.grandTotalRounded))];
 
       const rowsHtml = studentRecords.map((rec, idx) => {
         const { st, triplets, grandTotalRounded, percentage, failedSubjCount } = rec;
-        const rank = grandTotalRounded > 0 ? (sortedScores.indexOf(grandTotalRounded) + 1) : '-';
+        const rankNum = grandTotalRounded > 0 ? (uniqueTotals.indexOf(grandTotalRounded) + 1) : null;
+        const rank = rankNum ? formatArabicRank(rankNum) : '-';
 
         grandTotalSumAll += grandTotalRounded;
         grandPctSumAll += percentage;
@@ -1295,21 +1309,21 @@ export default function GradesDirectPrintModal({
             <table class="roster-table dense-3months-table">
               <thead>
                 <tr>
-                  <th rowspan="2" class="sticky-print-col-1" style="width:2.2%;min-width:26px;">م</th>
-                  <th rowspan="2" class="sticky-print-col-2" style="width:12.8%;min-width:130px;text-align:right;">اسم الطالب</th>
-                  ${scopeType === 'grade' ? `<th rowspan="2" style="width:3.5%;min-width:35px;">الشعبة</th>` : ''}
-                  ${activeSubjectsList.map(subj => `<th colspan="3" style="background:#f1f5f9;white-space:nowrap;font-size:9.5px;font-weight:800;padding:4px 2px;">${subj}</th>`).join('')}
-                  <th rowspan="2" style="min-width:44px;background:#dbeafe;color:#1e3a8a;"><span class="col-sub-term">المجموع</span><span class="col-sub-num">(${maxTermTotal})</span></th>
-                  <th rowspan="2" style="min-width:38px;"><span class="col-sub-term">النسبة</span><span class="col-sub-num">(%)</span></th>
-                  <th rowspan="2" style="min-width:40px;"><span class="col-sub-term">التقدير</span></th>
-                  <th rowspan="2" style="min-width:34px;"><span class="col-sub-term">الترتيب</span></th>
-                  <th rowspan="2" style="min-width:44px;"><span class="col-sub-term">النتيجة</span></th>
+                  <th rowspan="2" class="sticky-print-col-1" style="width:2.2%;">م</th>
+                  <th rowspan="2" class="sticky-print-col-2" style="width:13%;text-align:right;">اسم الطالب</th>
+                  ${scopeType === 'grade' ? `<th rowspan="2" style="width:3.2%;">الشعبة</th>` : ''}
+                  ${activeSubjectsList.map(subj => `<th colspan="3" style="background:#f1f5f9;white-space:nowrap;font-size:8.2px;font-weight:800;padding:3px 1px;overflow:hidden;text-overflow:ellipsis;">${subj}</th>`).join('')}
+                  <th rowspan="2" style="width:4.2%;background:#dbeafe;color:#1e3a8a;"><span class="col-sub-term">المجموع</span><span class="col-sub-num">(${maxTermTotal})</span></th>
+                  <th rowspan="2" style="width:3.8%;"><span class="col-sub-term">النسبة</span><span class="col-sub-num">(%)</span></th>
+                  <th rowspan="2" style="width:4.2%;"><span class="col-sub-term">التقدير</span></th>
+                  <th rowspan="2" style="width:4%;"><span class="col-sub-term">الترتيب</span></th>
+                  <th rowspan="2" style="width:4.8%;"><span class="col-sub-term">النتيجة</span></th>
                 </tr>
                 <tr>
                   ${activeSubjectsList.map(() => `
-                    <th style="min-width:34px;padding:2px 1px;"><span class="col-sub-term">محصلة</span><span class="col-sub-num">20</span></th>
-                    <th style="min-width:34px;padding:2px 1px;"><span class="col-sub-term">نصفي</span><span class="col-sub-num">30</span></th>
-                    <th style="min-width:34px;padding:2px 1px;background:#e2e8f0;"><span class="col-sub-term">مجموع</span><span class="col-sub-num">50</span></th>
+                    <th style="padding:2px 0.5px;"><span class="col-sub-term">محصلة</span><span class="col-sub-num">20</span></th>
+                    <th style="padding:2px 0.5px;"><span class="col-sub-term">نصفي</span><span class="col-sub-num">30</span></th>
+                    <th style="padding:2px 0.5px;background:#e2e8f0;"><span class="col-sub-term">مجموع</span><span class="col-sub-num">50</span></th>
                   `).join('')}
                 </tr>
               </thead>
@@ -1642,9 +1656,13 @@ export default function GradesDirectPrintModal({
           };
         });
 
-        const sortedByScore = [...studentComputed]
-          .map(item => item.grandTotal)
-          .sort((a, b) => b - a);
+        // الترتيب حسب المجموع تنازلياً، ولا يُستخدم الاسم الأبجدي إلا لكسر التعادل عند تساوي الدرجات
+        studentComputed.sort((a, b) => {
+          if (b.grandTotal !== a.grandTotal) return b.grandTotal - a.grandTotal;
+          return String(a.student.name || '').localeCompare(String(b.student.name || ''), 'ar');
+        });
+
+        const uniqueGrandTotals = [...new Set(studentComputed.filter(item => item.grandTotal > 0).map(item => item.grandTotal))];
 
         const passStudentsCount = studentComputed.filter(x => x.passed).length;
         const passRateOverall = studentComputed.length > 0
@@ -1653,7 +1671,8 @@ export default function GradesDirectPrintModal({
 
         const rowsHtml = studentComputed.map((item, idx) => {
           const st = item.student;
-          const rank = item.grandTotal > 0 ? (sortedByScore.indexOf(item.grandTotal) + 1) : '-';
+          const rankNum = item.grandTotal > 0 ? (uniqueGrandTotals.indexOf(item.grandTotal) + 1) : null;
+          const rank = rankNum ? formatArabicRank(rankNum) : '-';
 
           grandTotalSumAll += item.grandTotal;
           grandPctSumAll += item.pct;
@@ -1708,25 +1727,25 @@ export default function GradesDirectPrintModal({
               <table class="roster-table dense-3months-table">
                 <thead>
                   <tr>
-                    <th rowspan="2" class="sticky-print-col-1" style="width:2.2%;min-width:26px;">م</th>
-                    <th rowspan="2" class="sticky-print-col-2" style="width:12.8%;min-width:130px;text-align:right;">اسم الطالب</th>
-                    ${scopeType === 'grade' ? `<th rowspan="2" style="width:3.5%;min-width:35px;">الشعبة</th>` : ''}
-                    ${activeSubjectsList.map(subj => `<th colspan="3" style="background:#f1f5f9;white-space:nowrap;font-size:9.5px;font-weight:800;padding:4px 2px;">${subj}</th>`).join('')}
-                    <th rowspan="2" style="min-width:44px;background:#dbeafe;color:#1e3a8a;"><span class="col-sub-term">المجموع</span><span class="col-sub-num">(${maxOverall})</span></th>
-                    <th rowspan="2" style="min-width:38px;"><span class="col-sub-term">النسبة</span><span class="col-sub-num">(%)</span></th>
-                    <th rowspan="2" style="min-width:40px;"><span class="col-sub-term">التقدير</span></th>
-                    <th rowspan="2" style="min-width:34px;"><span class="col-sub-term">الترتيب</span></th>
-                    <th rowspan="2" style="min-width:44px;"><span class="col-sub-term">النتيجة</span></th>
+                    <th rowspan="2" class="sticky-print-col-1" style="width:2.2%;">م</th>
+                    <th rowspan="2" class="sticky-print-col-2" style="width:13%;text-align:right;">اسم الطالب</th>
+                    ${scopeType === 'grade' ? `<th rowspan="2" style="width:3.2%;">الشعبة</th>` : ''}
+                    ${activeSubjectsList.map(subj => `<th colspan="3" style="background:#f1f5f9;white-space:nowrap;font-size:8.2px;font-weight:800;padding:3px 1px;overflow:hidden;text-overflow:ellipsis;">${subj}</th>`).join('')}
+                    <th rowspan="2" style="width:4.2%;background:#dbeafe;color:#1e3a8a;"><span class="col-sub-term">المجموع</span><span class="col-sub-num">(${maxOverall})</span></th>
+                    <th rowspan="2" style="width:3.8%;"><span class="col-sub-term">النسبة</span><span class="col-sub-num">(%)</span></th>
+                    <th rowspan="2" style="width:4.2%;"><span class="col-sub-term">التقدير</span></th>
+                    <th rowspan="2" style="width:4%;"><span class="col-sub-term">الترتيب</span></th>
+                    <th rowspan="2" style="width:4.8%;"><span class="col-sub-term">النتيجة</span></th>
                   </tr>
                   <tr>
                     ${activeSubjectsList.map(() => !isYearly ? `
-                      <th style="min-width:34px;padding:2px 1px;"><span class="col-sub-term">محصلة</span><span class="col-sub-num">20</span></th>
-                      <th style="min-width:34px;padding:2px 1px;"><span class="col-sub-term">اختبار</span><span class="col-sub-num">30</span></th>
-                      <th style="min-width:34px;padding:2px 1px;background:#e2e8f0;"><span class="col-sub-term">مجموع</span><span class="col-sub-num">50</span></th>
+                      <th style="padding:2px 0.5px;"><span class="col-sub-term">محصلة</span><span class="col-sub-num">20</span></th>
+                      <th style="padding:2px 0.5px;"><span class="col-sub-term">اختبار</span><span class="col-sub-num">30</span></th>
+                      <th style="padding:2px 0.5px;background:#e2e8f0;"><span class="col-sub-term">مجموع</span><span class="col-sub-num">50</span></th>
                     ` : `
-                      <th style="min-width:34px;padding:2px 1px;"><span class="col-sub-term">ف1</span><span class="col-sub-num">50</span></th>
-                      <th style="min-width:34px;padding:2px 1px;"><span class="col-sub-term">ف2</span><span class="col-sub-num">50</span></th>
-                      <th style="min-width:34px;padding:2px 1px;background:#e2e8f0;"><span class="col-sub-term">مجموع</span><span class="col-sub-num">100</span></th>
+                      <th style="padding:2px 0.5px;"><span class="col-sub-term">ف1</span><span class="col-sub-num">50</span></th>
+                      <th style="padding:2px 0.5px;"><span class="col-sub-term">ف2</span><span class="col-sub-num">50</span></th>
+                      <th style="padding:2px 0.5px;background:#e2e8f0;"><span class="col-sub-term">مجموع</span><span class="col-sub-num">100</span></th>
                     `).join('')}
                   </tr>
                 </thead>
@@ -2174,11 +2193,71 @@ export default function GradesDirectPrintModal({
         direction: rtl;
         table-layout: auto !important;
       }
+      .print-page.portrait-monthly-sheet {
+        page-break-inside: auto !important;
+        break-inside: auto !important;
+      }
+      .roster-table.portrait-monthly-table {
+        font-size: 10px !important;
+        table-layout: fixed !important;
+        width: 100% !important;
+      }
+      .roster-table.portrait-monthly-table thead {
+        display: table-header-group !important;
+      }
+      .roster-table.portrait-monthly-table tbody tr {
+        page-break-inside: avoid !important;
+        break-inside: avoid !important;
+      }
+      .roster-table.portrait-monthly-table th,
+      .roster-table.portrait-monthly-table td {
+        padding: 4.5px 3px !important;
+        border: 1px solid #334155 !important;
+        line-height: 1.25 !important;
+        overflow-wrap: break-word !important;
+        word-wrap: break-word !important;
+      }
+      .roster-table.portrait-monthly-table td.col-name {
+        text-align: right !important;
+        padding: 4.5px 6px !important;
+        font-weight: 700 !important;
+        font-size: 10px !important;
+        white-space: normal !important;
+      }
+      .roster-table.portrait-monthly-table .col-sub-term,
+      .roster-table.portrait-monthly-table .col-sub-num {
+        font-size: 9px !important;
+      }
       .roster-table.ultra-compact-table {
         font-size: 8px;
       }
       .roster-table.dense-3months-table {
         font-size: 7.2px;
+        table-layout: fixed !important;
+        width: 100% !important;
+      }
+      .roster-table.portrait-all-subjects-table {
+        font-size: 7.6px;
+        table-layout: fixed !important;
+        width: 100% !important;
+      }
+      .roster-table.portrait-all-subjects-table th,
+      .roster-table.portrait-all-subjects-table td {
+        padding: 2px 1px !important;
+        line-height: 1.12;
+      }
+      .roster-table.portrait-all-subjects-table td.col-code {
+        font-size: 7.2px !important;
+      }
+      .roster-table.portrait-all-subjects-table td.col-name {
+        font-size: 8px !important;
+        padding-right: 3px !important;
+        padding-left: 2px !important;
+      }
+      .roster-table.dense-3months-table .col-sub-term,
+      .roster-table.dense-3months-table .col-sub-num {
+        font-size: 6.5px !important;
+        letter-spacing: -0.3px !important;
       }
       .roster-table th,
       .roster-table td {

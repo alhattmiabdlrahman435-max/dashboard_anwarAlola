@@ -24,17 +24,19 @@ const TermTransferView = memo(function TermTransferView({ selectedClass, selecte
     selectedGradeTerm,
     getStudentDetailedGrades,
     handleDetailedGradeChange: handleDetailedGradeChangeContext,
+    bulkSaveGrades,
     fetchClassGrades,
     setToastMessage,
     triggerConfirm,
     canAction,
   } = useApp();
 
-  const { students } = useStudents();
+  const { students, loading: studentsLoading, isError: studentsError, refetchStudents } = useStudents();
   const { subjects } = useSubjects();
   const { classes } = useClasses();
 
   const [isTransferring, setIsTransferring] = useState(false);
+  const [activeRowId, setActiveRowId] = useState(null);
 
   const targetClassObj = useMemo(() => {
     if (!selectedClass) return null;
@@ -250,7 +252,22 @@ const TermTransferView = memo(function TermTransferView({ selectedClass, selecte
                 </tr>
               </thead>
               <tbody>
-                {classStudents.length === 0 ? (
+                {studentsLoading ? (
+                <tr>
+                  <td colSpan={3} style={{ textAlign: 'center', padding: '24px', fontWeight: 700, color: 'var(--color-text-secondary)' }}>
+                    {lang === 'ar' ? '⏳ جارٍ تحميل بيانات الطلاب...' : 'Loading students...'}
+                  </td>
+                </tr>
+              ) : studentsError ? (
+                <tr>
+                  <td colSpan={3} style={{ textAlign: 'center', padding: '24px', color: '#b91c1c', fontWeight: 700 }}>
+                    <span>{lang === 'ar' ? '⚠️ تعذر تحميل بيانات الطلاب' : 'Failed to load students'}</span>
+                    <button type="button" className="btn-primary" onClick={() => refetchStudents?.()} style={{ marginInlineStart: '10px', padding: '4px 12px', fontSize: '12px' }}>
+                      🔄 {lang === 'ar' ? 'إعادة المحاولة' : 'Retry'}
+                    </button>
+                  </td>
+                </tr>
+              ) : classStudents.length === 0 ? (
                   <tr>
                     <td colSpan={3} style={{ textAlign: 'center', padding: '24px', opacity: 0.7 }}>
                       {lang === 'ar' ? 'لا يوجد طلاب في هذا الصف.' : 'No students in this class.'}
@@ -322,7 +339,22 @@ const TermTransferView = memo(function TermTransferView({ selectedClass, selecte
             </tr>
           </thead>
           <tbody>
-            {classStudents.length === 0 ? (
+            {studentsLoading ? (
+              <tr>
+                <td colSpan={10} style={{ textAlign: 'center', padding: '24px', fontWeight: 700, color: 'var(--color-text-secondary)' }}>
+                  {lang === 'ar' ? '⏳ جارٍ تحميل بيانات الطلاب...' : 'Loading students...'}
+                </td>
+              </tr>
+            ) : studentsError ? (
+              <tr>
+                <td colSpan={10} style={{ textAlign: 'center', padding: '24px', color: '#b91c1c', fontWeight: 700 }}>
+                  <span>{lang === 'ar' ? '⚠️ تعذر تحميل بيانات الطلاب' : 'Failed to load students'}</span>
+                  <button type="button" className="btn-primary" onClick={() => refetchStudents?.()} style={{ marginInlineStart: '10px', padding: '4px 12px', fontSize: '12px' }}>
+                    🔄 {lang === 'ar' ? 'إعادة المحاولة' : 'Retry'}
+                  </button>
+                </td>
+              </tr>
+            ) : classStudents.length === 0 ? (
               <tr>
                 <td colSpan={10} style={{ textAlign: 'center', padding: '24px', opacity: 0.7 }}>
                   {lang === 'ar' ? 'لا يوجد طلاب في هذا الصف.' : 'No students in this class.'}
@@ -342,9 +374,13 @@ const TermTransferView = memo(function TermTransferView({ selectedClass, selecte
                 const termTotal = parseFloat((activeCw + finalExam).toFixed(2));
 
                 return (
-                  <tr key={st.id}>
-                    <td style={{ textAlign: 'center', fontWeight: 600 }}>{idx + 1}</td>
-                    <td className="sticky-col-name" style={{ textAlign: 'right', fontWeight: 700 }}>
+                  <tr
+                    key={st.id}
+                    className={activeRowId === st.id ? 'active-student-row' : ''}
+                    onClick={() => setActiveRowId(st.id)}
+                  >
+                    <td style={{ textAlign: 'center', fontWeight: 600, cursor: 'pointer' }}>{idx + 1}</td>
+                    <td className="sticky-col-name" style={{ textAlign: 'right', fontWeight: 700, cursor: 'pointer' }}>
                       {lang === 'ar' ? (st.name || st.name_ar) : (st.nameEn || st.name)}
                     </td>
                     <td style={{ textAlign: 'center' }}>{m1}</td>
@@ -370,6 +406,37 @@ const TermTransferView = memo(function TermTransferView({ selectedClass, selecte
                             subjects
                           )
                         }
+                        onFillDown={(val) => {
+                          const updates = [];
+                          for (let i = idx + 1; i < classStudents.length; i++) {
+                            updates.push({
+                              studentId: classStudents[i].id,
+                              subject: subjectName,
+                              term: selectedGradeTerm,
+                              monthKey: 'coursework',
+                              field: 'coursework',
+                              value: val,
+                            });
+                          }
+                          if (updates.length > 0) bulkSaveGrades?.(updates, students, subjects);
+                          setToastMessage?.(`⬇️ تم تعبئة المحصلة (${val}) لجميع الطلاب بالأسفل (${updates.length} طالب).`);
+                        }}
+                        onFillLeft={(val) => {
+                          const numVal = Number(val);
+                          if (!Number.isFinite(numVal) || numVal < 0 || numVal > dist.finalExamMax) {
+                            setToastMessage?.(`⚠️ تعذر نسخ (${val}) إلى الاختبار النهائي: يتجاوز الحد الأقصى (${dist.finalExamMax}).`);
+                            return;
+                          }
+                          bulkSaveGrades?.([{
+                            studentId: st.id,
+                            subject: subjectName,
+                            term: selectedGradeTerm,
+                            monthKey: 'finalExam',
+                            field: 'finalExam',
+                            value: numVal,
+                          }], students, subjects);
+                          setToastMessage?.(`⬅ تم نسخ الدرجة (${numVal}) إلى خانة الاختبار النهائي.`);
+                        }}
                       />
                     </td>
                     <td>
@@ -391,6 +458,21 @@ const TermTransferView = memo(function TermTransferView({ selectedClass, selecte
                             subjects
                           )
                         }
+                        onFillDown={(val) => {
+                          const updates = [];
+                          for (let i = idx + 1; i < classStudents.length; i++) {
+                            updates.push({
+                              studentId: classStudents[i].id,
+                              subject: subjectName,
+                              term: selectedGradeTerm,
+                              monthKey: 'finalExam',
+                              field: 'finalExam',
+                              value: val,
+                            });
+                          }
+                          if (updates.length > 0) bulkSaveGrades?.(updates, students, subjects);
+                          setToastMessage?.(`⬇️ تم تعبئة درجة الاختبار (${val}) لجميع الطلاب بالأسفل (${updates.length} طالب).`);
+                        }}
                       />
                     </td>
                     <td style={{ textAlign: 'center', fontWeight: 800, color: termTotal >= (dist.termMax / 2) ? '#047857' : '#dc2626' }}>

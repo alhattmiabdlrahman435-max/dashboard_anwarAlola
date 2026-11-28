@@ -1,7 +1,9 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useContext, useMemo, useRef } from 'react';
+import { useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { SettingsContext } from './SettingsContext';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../Auth/useAuth';
+import { AcademicYearContext } from '../AcademicYear/AcademicYearContext';
 import { useSubjects } from '../Subjects/useSubjects';
 import { settingsService } from '../../services/settings/settings.service';
 import { smsBus } from '../../utils/smsBus';
@@ -18,15 +20,20 @@ export default function SettingsProvider({ children }) {
   } = useApp();
   const { isAuthenticated } = useAuth();
   const { subjects } = useSubjects();
+  const academicYearId = useContext(AcademicYearContext)?.selectedYearId || localStorage.getItem('selected_academic_year_id') || 'default';
+  const queryClient = useQueryClient();
 
   // Weekly timetables & schedules state
   const [schedules, setSchedules] = useState({});
-  // Exam schedules state
-  const [examSchedules, setExamSchedules] = useState([]);
-  const [examSchedulesPagination, setExamSchedulesPagination] = useState({
-    total: 0, lastPage: 1, from: 0, to: 0, currentPage: 1, perPage: 20
-  });
   const [isStale, setIsStale] = useState(true);
+
+  const [activeExamSchedulesQuery, setActiveExamSchedulesQuery] = useState('?page=1&per_page=20');
+  const [hasRequestedExamSchedules, setHasRequestedExamSchedules] = useState(false);
+
+  const examSchedulesQueryKey = useMemo(
+    () => ['examSchedules', academicYearId, activeExamSchedulesQuery],
+    [academicYearId, activeExamSchedulesQuery]
+  );
 
   // Digital Control states
   const [isGradesEncrypted, setIsGradesEncrypted] = useState(false);
@@ -35,12 +42,9 @@ export default function SettingsProvider({ children }) {
   const [controlOffset, setControlOffset] = useState(1000);
   const [controlModulo, setControlModulo] = useState(10000);
 
-  const [loading, setLoading] = useState(false);
+  const [weeklyLoading, setWeeklyLoading] = useState(false);
 
   const fetchWeeklySchedulesRequestRef = useRef(0);
-  const fetchExamSchedulesRequestRef = useRef(0);
-  const examSchedulesAbortRef = useRef(null);
-  const lastExamSchedulesQueryRef = useRef('?page=1&per_page=20');
 
   // Fetch weekly schedules
   const fetchWeeklySchedules = useCallback((...args) => {
@@ -54,7 +58,7 @@ export default function SettingsProvider({ children }) {
     }
 
     const reqId = ++fetchWeeklySchedulesRequestRef.current;
-    setLoading(true);
+    setWeeklyLoading(true);
     settingsService.getSchedules()
       .then((data) => {
         // Guard: ignore response if user has logged out
@@ -72,89 +76,119 @@ export default function SettingsProvider({ children }) {
       })
       .finally(() => {
         if (reqId === fetchWeeklySchedulesRequestRef.current) {
-          setLoading(false);
+          setWeeklyLoading(false);
         }
       });
   }, [isStale, schedules]);
 
+  const mapExamSchedulesPayload = useCallback((data) => {
+    const rawList = data?.exam_schedules ?? data?.data ?? [];
+    const mapped = (Array.isArray(rawList) ? rawList : []).map((sch) => {
+      const classObj = sch.class || {};
+      const subs = (sch.subjects || [])
+        .map((sub) => ({
+          id: sub.id,
+          subjectName: sub.name_ar || sub.subject_name || sub.name || "",
+          date: sub.exam_date,
+          time: sub.exam_time,
+          note: sub.note || "",
+        }))
+        .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+
+      return {
+        id: sch.id,
+        grade: classObj.grade_ar || "",
+        section: classObj.section_ar || "",
+        term: sch.term === "term1" ? "الفصل الأول" : (sch.term === "term2" ? "الفصل الثاني" : sch.term),
+        termEn: sch.term === "term1" ? "First Term" : (sch.term === "term2" ? "Second Term" : sch.term),
+        period: sch.title,
+        periodEn: sch.title,
+        subjects: subs,
+      };
+    });
+    const pg = data?.pagination || data?.meta || {};
+    return {
+      examSchedules: mapped,
+      pagination: {
+        total: pg.total ?? data?.total ?? mapped.length,
+        lastPage: pg.last_page ?? data?.last_page ?? 1,
+        from: pg.from ?? data?.from ?? (mapped.length > 0 ? 1 : 0),
+        to: pg.to ?? data?.to ?? mapped.length,
+        currentPage: pg.current_page ?? data?.current_page ?? 1,
+        perPage: pg.per_page ?? data?.per_page ?? mapped.length,
+      },
+    };
+  }, []);
+
+  const examSchedulesQuery = useQuery({
+    queryKey: examSchedulesQueryKey,
+    queryFn: async ({ signal }) => {
+      const data = await settingsService.getExamSchedules(activeExamSchedulesQuery, { signal });
+      if (!data?.success) {
+        throw new Error(data?.message || 'تعذر تحميل جداول الاختبارات');
+      }
+      return mapExamSchedulesPayload(data);
+    },
+    placeholderData: keepPreviousData,
+    enabled: Boolean(isAuthenticated && hasRequestedExamSchedules),
+  });
+
+  const examSchedules = useMemo(() => examSchedulesQuery.data?.examSchedules || [], [examSchedulesQuery.data]);
+  const examSchedulesPagination = examSchedulesQuery.data?.pagination || {
+    total: 0, lastPage: 1, from: 0, to: 0, currentPage: 1, perPage: 20,
+  };
+  const loading = weeklyLoading || (!examSchedulesQuery.data && !examSchedulesQuery.isError);
+  const examSchedulesLoading = !examSchedulesQuery.data && !examSchedulesQuery.isError;
+  const examSchedulesError = examSchedulesQuery.isError;
+  const refetchExamSchedules = examSchedulesQuery.refetch;
+
+  const setExamSchedules = useCallback(
+    (updater) => {
+      queryClient.setQueryData(examSchedulesQueryKey, (prev) => {
+        const base = prev || mapExamSchedulesPayload({});
+        const nextList = typeof updater === 'function' ? updater(base.examSchedules) : updater;
+        return { ...base, examSchedules: nextList };
+      });
+    },
+    [queryClient, examSchedulesQueryKey, mapExamSchedulesPayload]
+  );
+
   // Fetch exam schedules
   const fetchExamSchedules = useCallback((...args) => {
-    const isForce = args.includes(true);
-    const qsArg = args.find(a => typeof a === 'string' && a.startsWith('?'));
-    const isQueryString = Boolean(qsArg);
-    if (qsArg) {
-      lastExamSchedulesQueryRef.current = qsArg;
+    const firstArg = args[0];
+    let isForce = args.includes(true);
+    let nextQuery = args.find(a => typeof a === 'string' && a.startsWith('?')) || null;
+
+    if (firstArg && typeof firstArg === 'object' && !Array.isArray(firstArg)) {
+      isForce = isForce || Boolean(firstArg.force);
+      if (typeof firstArg.query === 'string' && firstArg.query.startsWith('?')) {
+        nextQuery = firstArg.query;
+      }
     }
-    const queryString = qsArg || lastExamSchedulesQueryRef.current || '?page=1&per_page=20';
 
     const token = localStorage.getItem("auth_token");
-    if (!token) return;
+    if (!token) return Promise.resolve();
 
-    if (!isForce && !isQueryString && !isStale && examSchedules.length > 0) {
-      return;
+    const targetQuery = nextQuery || activeExamSchedulesQuery;
+    if (nextQuery && nextQuery !== activeExamSchedulesQuery) {
+      setActiveExamSchedulesQuery(nextQuery);
     }
+    setHasRequestedExamSchedules(true);
 
-    if (examSchedulesAbortRef.current) examSchedulesAbortRef.current.abort();
-    const controller = new AbortController();
-    examSchedulesAbortRef.current = controller;
-
-    const reqId = ++fetchExamSchedulesRequestRef.current;
-    setLoading(true);
-    settingsService.getExamSchedules(queryString)
-      .then((data) => {
-        if (controller.signal.aborted) return;
-        if (!localStorage.getItem('auth_token')) return;
-        if (reqId !== fetchExamSchedulesRequestRef.current) return;
-        if (data.success) {
-          const mapped = data.exam_schedules.map((sch) => {
-            const classObj = sch.class || {};
-            const subs = (sch.subjects || [])
-              .map((sub) => ({
-                id: sub.id,
-                subjectName: sub.name_ar || sub.subject_name || sub.name || "",
-                date: sub.exam_date,
-                time: sub.exam_time,
-                note: sub.note || "",
-              }))
-              .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
-
-            return {
-              id: sch.id,
-              grade: classObj.grade_ar || "",
-              section: classObj.section_ar || "",
-              term: sch.term === "term1" ? "الفصل الأول" : (sch.term === "term2" ? "الفصل الثاني" : sch.term),
-              termEn: sch.term === "term1" ? "First Term" : (sch.term === "term2" ? "Second Term" : sch.term),
-              period: sch.title,
-              periodEn: sch.title,
-              subjects: subs,
-            };
-          });
-          setExamSchedules(mapped);
-          setIsStale(false);
-
-          const pg = data.pagination || data.meta || {};
-          setExamSchedulesPagination({
-            total:       pg.total        ?? data.total        ?? data.exam_schedules.length,
-            lastPage:    pg.last_page    ?? data.last_page    ?? 1,
-            from:        pg.from         ?? data.from         ?? 1,
-            to:          pg.to           ?? data.to           ?? data.exam_schedules.length,
-            currentPage: pg.current_page ?? data.current_page ?? 1,
-            perPage:     pg.per_page     ?? data.per_page     ?? data.exam_schedules.length,
-          });
+    if (isForce) {
+      return queryClient.invalidateQueries({ queryKey: ['examSchedules'] });
+    }
+    return queryClient.ensureQueryData({
+      queryKey: ['examSchedules', academicYearId, targetQuery],
+      queryFn: async ({ signal }) => {
+        const data = await settingsService.getExamSchedules(targetQuery, { signal });
+        if (!data?.success) {
+          throw new Error(data?.message || 'تعذر تحميل جداول الاختبارات');
         }
-      })
-      .catch((err) => {
-        if (err.name === 'AbortError' || controller.signal.aborted) return;
-        if (reqId !== fetchExamSchedulesRequestRef.current) return;
-        console.error("Error fetching exam schedules:", err);
-      })
-      .finally(() => {
-        if (reqId === fetchExamSchedulesRequestRef.current) {
-          setLoading(false);
-          examSchedulesAbortRef.current = null;
-        }
-      });
-  }, [isStale, examSchedules.length]);
+        return mapExamSchedulesPayload(data);
+      },
+    });
+  }, [activeExamSchedulesQuery, academicYearId, mapExamSchedulesPayload, queryClient]);
 
   // Publish exam schedule
   const handlePublishExamSchedule = useCallback((newSchedule, studentsList) => {
@@ -636,13 +670,14 @@ export default function SettingsProvider({ children }) {
 
   useEffect(() => {
     if (!isAuthenticated) {
+      queryClient.removeQueries({ queryKey: ['examSchedules'] });
+      setHasRequestedExamSchedules(false);
       queueMicrotask(() => {
         setSchedules((prev) => (Object.keys(prev).length > 0 ? {} : prev));
-        setExamSchedules((prev) => (prev.length > 0 ? [] : prev));
         setIsStale((prev) => (!prev ? true : prev));
       });
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, queryClient]);
 
   const settingsContextValue = useMemo(() => ({
     schedules,
@@ -650,6 +685,9 @@ export default function SettingsProvider({ children }) {
     examSchedules,
     setExamSchedules,
     examSchedulesPagination,
+    examSchedulesLoading,
+    examSchedulesError,
+    refetchExamSchedules,
     isGradesEncrypted,
     setIsGradesEncrypted,
     controlPrefix,
@@ -673,7 +711,11 @@ export default function SettingsProvider({ children }) {
   }), [
     schedules,
     examSchedules,
+    setExamSchedules,
     examSchedulesPagination,
+    examSchedulesLoading,
+    examSchedulesError,
+    refetchExamSchedules,
     isGradesEncrypted,
     controlPrefix,
     controlMultiplier,

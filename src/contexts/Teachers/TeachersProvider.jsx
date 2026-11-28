@@ -1,7 +1,9 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useContext, useMemo, useRef } from 'react';
+import { useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import TeachersContext from './TeachersContext';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../Auth/useAuth';
+import { AcademicYearContext } from '../AcademicYear/AcademicYearContext';
 import { useClasses } from '../Classes/useClasses';
 import { useSubjects } from '../Subjects/useSubjects';
 import { teachersService } from '../../services/teachers/teachers.service';
@@ -11,131 +13,169 @@ export default function TeachersProvider({ children }) {
   const { classes } = useClasses();
   const { subjects } = useSubjects();
   const { isAuthenticated } = useAuth();
-  // Teachers & Supervisors state
-  const [teachers, setTeachers] = useState([]);
+  const academicYearId = useContext(AcademicYearContext)?.selectedYearId || localStorage.getItem('selected_academic_year_id') || 'default';
+  const queryClient = useQueryClient();
+
+  const [activeTeachersQuery, setActiveTeachersQuery] = useState('?page=1&per_page=20');
+  const [hasRequestedTeachers, setHasRequestedTeachers] = useState(false);
+
+  const teachersQueryKey = useMemo(
+    () => ['teachers', academicYearId, activeTeachersQuery],
+    [academicYearId, activeTeachersQuery]
+  );
+
+  // Supervisors state
   const [supervisors, setSupervisors] = useState([]);
-  const [loading, setLoading] = useState(false);
   const [isStale, setIsStale] = useState(true);
-  const [teachersPagination, setTeachersPagination] = useState({
-    total: 0, lastPage: 1, from: 0, to: 0, currentPage: 1, perPage: 20,
-  });
   const [supervisorsPagination, setSupervisorsPagination] = useState({
     total: 0, lastPage: 1, from: 0, to: 0, currentPage: 1, perPage: 20,
   });
 
-  const fetchTeachersRequestRef = useRef(0);
   const fetchSupervisorsRequestRef = useRef(0);
-  const teachersAbortRef = useRef(null);
   const supervisorsAbortRef = useRef(null);
 
-  const lastTeachersQueryRef = useRef(null);
   const lastSupervisorsQueryRef = useRef(null);
-  const stateRef = useRef({ isStale: true, teachersCount: 0, supervisorsCount: 0 });
-  stateRef.current = { isStale, teachersCount: teachers.length, supervisorsCount: supervisors.length };
+  const stateRef = useRef({ isStale: true, supervisorsCount: 0 });
+  stateRef.current = { isStale, supervisorsCount: supervisors.length };
+
+  const mapTeachersPayload = useCallback((data) => {
+    const rawList = data?.teachers ?? data?.data ?? data?.items ?? [];
+    const mapped = (Array.isArray(rawList) ? rawList : []).map((t) => {
+      const classNames = [];
+      const classIds = [];
+      const subjectNames = [];
+      const subjectIds = [];
+      const teachingAssignments = [];
+
+      if (t.assignments) {
+        t.assignments.forEach((assign) => {
+          const sc = assign.school_class;
+          const className = sc
+            ? (sc.name_ar || sc.name || `${sc.grade_ar || ''} - ${sc.section_ar || ''}`.trim())
+            : '';
+          const classId = sc ? sc.id : null;
+          const sub = assign.subject;
+          const subjectName = sub
+            ? (sub.name_ar || sub.name)
+            : '';
+          const subjectId = sub ? sub.id : null;
+
+          if (className && !classNames.includes(className)) classNames.push(className);
+          if (classId && !classIds.includes(classId)) classIds.push(classId);
+          if (subjectName && !subjectNames.includes(subjectName)) subjectNames.push(subjectName);
+          if (subjectId && !subjectIds.includes(subjectId)) subjectIds.push(subjectId);
+          if (className || subjectName) {
+            teachingAssignments.push({
+              subject: subjectName,
+              subjectId,
+              class: className,
+              classId
+            });
+          }
+        });
+      }
+
+      return {
+        id: t.id,
+        jobId: t.job_id,
+        phone: t.phone || '',
+        address: t.address || '',
+        name: t.name_ar || t.name_en || '',
+        nameEn: t.name_en || t.name_ar || '',
+        subject: subjectNames.join('، '),
+        subjectEn: subjectNames.join(', '),
+        subjects: subjectNames,
+        subjectIds: subjectIds,
+        classes: classNames,
+        classIds: classIds,
+        teachingAssignments: teachingAssignments,
+        gradesEntered: t.grades_entered || 0,
+        assignments: t.assignments_count || 0,
+        photo: t.photo_url || '👨‍🏫',
+      };
+    });
+    const pg = data?.pagination || data?.meta || {};
+    return {
+      teachers: mapped,
+      pagination: {
+        total: pg.total ?? data?.total ?? mapped.length,
+        lastPage: pg.last_page ?? data?.last_page ?? 1,
+        from: pg.from ?? data?.from ?? 1,
+        to: pg.to ?? data?.to ?? mapped.length,
+        currentPage: pg.current_page ?? data?.current_page ?? 1,
+        perPage: pg.per_page ?? data?.per_page ?? mapped.length,
+      },
+    };
+  }, []);
+
+  const teachersQuery = useQuery({
+    queryKey: teachersQueryKey,
+    queryFn: async ({ signal }) => {
+      const data = await teachersService.getTeachers(activeTeachersQuery, { signal });
+      if (!data?.success) {
+        throw new Error(data?.message || 'تعذر تحميل بيانات هيئة التدريس');
+      }
+      return mapTeachersPayload(data);
+    },
+    placeholderData: keepPreviousData,
+    enabled: Boolean(isAuthenticated && hasRequestedTeachers),
+  });
+
+  const teachers = useMemo(() => teachersQuery.data?.teachers || [], [teachersQuery.data]);
+  const teachersPagination = teachersQuery.data?.pagination || {
+    total: 0, lastPage: 1, from: 0, to: 0, currentPage: 1, perPage: 20,
+  };
+  const loading = !teachersQuery.data && !teachersQuery.isError;
+  const teachersError = teachersQuery.isError;
+  const refetchTeachers = teachersQuery.refetch;
+
+  const setTeachers = useCallback(
+    (updater) => {
+      queryClient.setQueryData(teachersQueryKey, (prev) => {
+        const base = prev || mapTeachersPayload({});
+        const nextTeachers = typeof updater === 'function' ? updater(base.teachers) : updater;
+        return { ...base, teachers: nextTeachers };
+      });
+    },
+    [queryClient, teachersQueryKey, mapTeachersPayload]
+  );
 
   // ─── Fetch Teachers ────────────────────────────────────────────────
   const fetchTeachers = useCallback((arg) => {
-    const isForce = arg === true;
-    const isQueryString = typeof arg === 'string';
-    const queryString = isQueryString ? arg : '?page=1&per_page=20';
+    let isForce = false;
+    let nextQuery = null;
 
-    const activeToken = localStorage.getItem('auth_token');
-    if (!activeToken) return;
+    if (arg && typeof arg === 'object' && !Array.isArray(arg)) {
+      isForce = Boolean(arg.force);
+      if (typeof arg.query === 'string' && arg.query.startsWith('?')) {
+        nextQuery = arg.query;
+      }
+    } else if (arg === true) {
+      isForce = true;
+    } else if (typeof arg === 'string' && arg.startsWith('?')) {
+      nextQuery = arg;
+    }
 
-    if (!isForce && !stateRef.current.isStale && stateRef.current.teachersCount > 0 && lastTeachersQueryRef.current === queryString) return;
-    lastTeachersQueryRef.current = queryString;
+    const targetQuery = nextQuery || activeTeachersQuery;
+    if (nextQuery && nextQuery !== activeTeachersQuery) {
+      setActiveTeachersQuery(nextQuery);
+    }
+    setHasRequestedTeachers(true);
 
-    if (teachersAbortRef.current) teachersAbortRef.current.abort();
-    const controller = new AbortController();
-    teachersAbortRef.current = controller;
-
-    const reqId = ++fetchTeachersRequestRef.current;
-    setLoading(true);
-    teachersService.getTeachers(queryString)
-      .then((data) => {
-        if (controller.signal.aborted) return;
-        if (reqId !== fetchTeachersRequestRef.current) return;
-        if (!localStorage.getItem('auth_token')) return;
-        if (data.success) {
-          const mapped = (data.teachers || []).map((t) => {
-            const classNames = [];
-            const classIds = [];
-            const subjectNames = [];
-            const subjectIds = [];
-            const teachingAssignments = [];
-
-            if (t.assignments) {
-              t.assignments.forEach((assign) => {
-                const sc = assign.school_class;
-                const className = sc
-                  ? (sc.name_ar || sc.name || `${sc.grade_ar || ''} - ${sc.section_ar || ''}`.trim())
-                  : '';
-                const classId = sc ? sc.id : null;
-                const sub = assign.subject;
-                const subjectName = sub
-                  ? (sub.name_ar || sub.name)
-                  : '';
-                const subjectId = sub ? sub.id : null;
-
-                if (className && !classNames.includes(className)) classNames.push(className);
-                if (classId && !classIds.includes(classId)) classIds.push(classId);
-                if (subjectName && !subjectNames.includes(subjectName)) subjectNames.push(subjectName);
-                if (subjectId && !subjectIds.includes(subjectId)) subjectIds.push(subjectId);
-                if (className || subjectName) {
-                  teachingAssignments.push({
-                    subject: subjectName,
-                    subjectId,
-                    class: className,
-                    classId
-                  });
-                }
-              });
-            }
-
-            return {
-              id: t.id,
-              jobId: t.job_id,
-              phone: t.phone || '',
-              address: t.address || '',
-              name: t.name_ar || t.name_en || '',
-              nameEn: t.name_en || t.name_ar || '',
-              subject: subjectNames.join('، '),
-              subjectEn: subjectNames.join(', '),
-              subjects: subjectNames,
-              subjectIds: subjectIds,
-              classes: classNames,
-              classIds: classIds,
-              teachingAssignments: teachingAssignments,
-              gradesEntered: t.grades_entered || 0,
-              assignments: t.assignments_count || 0,
-              photo: t.photo_url || '👨‍🏫',
-            };
-          });
-          setTeachers(mapped);
-          setIsStale(false);
-          const pg = data.pagination || data.meta || {};
-          setTeachersPagination({
-            total:       pg.total        ?? data.total        ?? mapped.length,
-            lastPage:    pg.last_page    ?? data.last_page    ?? 1,
-            from:        pg.from         ?? data.from         ?? 1,
-            to:          pg.to           ?? data.to           ?? mapped.length,
-            currentPage: pg.current_page ?? data.current_page ?? 1,
-            perPage:     pg.per_page     ?? data.per_page     ?? mapped.length,
-          });
+    if (isForce) {
+      return queryClient.invalidateQueries({ queryKey: ['teachers'] });
+    }
+    return queryClient.ensureQueryData({
+      queryKey: ['teachers', academicYearId, targetQuery],
+      queryFn: async ({ signal }) => {
+        const data = await teachersService.getTeachers(targetQuery, { signal });
+        if (!data?.success) {
+          throw new Error(data?.message || 'تعذر تحميل بيانات هيئة التدريس');
         }
-      })
-      .catch((err) => {
-        if (err.name === 'AbortError' || controller.signal.aborted) return;
-        if (reqId !== fetchTeachersRequestRef.current) return;
-        console.error('Error fetching teachers:', err);
-      })
-      .finally(() => {
-        if (reqId === fetchTeachersRequestRef.current) {
-          setLoading(false);
-          teachersAbortRef.current = null;
-        }
-      });
-  }, []);
+        return mapTeachersPayload(data);
+      },
+    });
+  }, [activeTeachersQuery, academicYearId, queryClient, mapTeachersPayload]);
 
   // ─── Fetch Supervisors ─────────────────────────────────────────────
   const fetchSupervisors = useCallback((arg) => {
@@ -182,7 +222,6 @@ export default function TeachersProvider({ children }) {
   // ─── Auto-fetch on authentication ─────────────────────────────────
   useEffect(() => {
     if (!isAuthenticated) {
-      setTeachers([]);
       setSupervisors([]);
       setIsStale(true);
     }
@@ -450,6 +489,8 @@ export default function TeachersProvider({ children }) {
     teachers,
     setTeachers,
     loading,
+    teachersError,
+    refetchTeachers,
     fetchTeachers,
     teachersPagination,
     handleAddTeacher,
@@ -467,6 +508,8 @@ export default function TeachersProvider({ children }) {
     teachers,
     setTeachers,
     loading,
+    teachersError,
+    refetchTeachers,
     fetchTeachers,
     teachersPagination,
     handleAddTeacher,

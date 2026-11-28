@@ -201,9 +201,11 @@ export default function ControlTab() {
               onChange={(e) => setSecretSubjectInput(e.target.value)}
             >
               {subjects && subjects.length > 0 ? (
-                subjects.map(s => (
-                  <option key={s.id} value={s.name}>{lang === 'ar' ? s.name : (s.nameEn || s.name)}</option>
-                ))
+                subjects
+                  .filter(s => !(s.defaultType === 'internal' && s.showInControl === false))
+                  .map(s => (
+                    <option key={s.id} value={s.name}>{lang === 'ar' ? s.name : (s.nameEn || s.name)}</option>
+                  ))
               ) : (
                 <>
                   <option value="الرياضيات">{t.math}</option>

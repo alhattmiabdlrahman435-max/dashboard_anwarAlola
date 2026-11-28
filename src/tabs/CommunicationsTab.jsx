@@ -122,6 +122,8 @@ export default function CommunicationsTab() {
 
   const [modalNotificationStudentId, setModalNotificationStudentId] =
     useState("");
+  const [modalNotificationImage, setModalNotificationImage] = useState(null);
+  const [modalNotificationImagePreview, setModalNotificationImagePreview] = useState("");
   // Student picker filters (grade + section) to avoid mixing up students with similar names
   const [modalStudentGrade, setModalStudentGrade] = useState("");
   const [modalStudentSection, setModalStudentSection] = useState("");
@@ -189,6 +191,8 @@ export default function CommunicationsTab() {
     setModalNotificationType(type);
     setModalNotificationTitle("");
     setModalNotificationContent("");
+    setModalNotificationImage(null);
+    setModalNotificationImagePreview("");
     setModalNotificationStudentId("");
     setModalNotificationTeacherId("");
     setModalStudentGrade("");
@@ -403,6 +407,7 @@ export default function CommunicationsTab() {
       content: modalNotificationContent,
       date: nowStr,
       type: modalNotificationType,
+      imageFile: modalNotificationImage,
       ...extraDetails,
     };
 
@@ -462,6 +467,8 @@ export default function CommunicationsTab() {
     setShowNotificationModal(false);
     setModalNotificationTitle("");
     setModalNotificationContent("");
+    setModalNotificationImage(null);
+    setModalNotificationImagePreview("");
     setModalNotificationStudentId("");
     setModalNotificationTeacherId("");
     setModalStudentGrade("");
@@ -2737,6 +2744,62 @@ export default function CommunicationsTab() {
                   />
                 </div>
 
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "6px",
+                  }}
+                >
+                  <label
+                    style={{
+                      fontSize: "12px",
+                      fontWeight: "800",
+                      color: "var(--color-text-primary)",
+                    }}
+                  >
+                    📷 {lang === "ar" ? "إرفاق صورة مع الإشعار (اختياري)" : "Attach Image (Optional)"}
+                  </label>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0] || null;
+                      setModalNotificationImage(file);
+                      if (file) {
+                        const reader = new FileReader();
+                        reader.onload = () => setModalNotificationImagePreview(String(reader.result || ""));
+                        reader.readAsDataURL(file);
+                      } else {
+                        setModalNotificationImagePreview("");
+                      }
+                    }}
+                    className="text-field"
+                    style={{ padding: "6px 10px", fontSize: "12px" }}
+                  />
+                  {modalNotificationImagePreview && (
+                    <div style={{ display: "flex", alignItems: "center", gap: "10px", marginTop: "4px", padding: "6px", borderRadius: "8px", border: "1px solid var(--color-border)", background: "var(--color-surface)" }}>
+                      <img
+                        src={modalNotificationImagePreview}
+                        alt="معاينة الصورة"
+                        style={{ width: "64px", height: "64px", objectFit: "cover", borderRadius: "6px" }}
+                      />
+                      <span style={{ fontSize: "12px", flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>
+                        {modalNotificationImage?.name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModalNotificationImage(null);
+                          setModalNotificationImagePreview("");
+                        }}
+                        style={{ border: "1px solid #fecaca", background: "#fef2f2", color: "#dc2626", borderRadius: "6px", padding: "4px 8px", cursor: "pointer", fontSize: "11px", fontWeight: 700 }}
+                      >
+                        ✕ {lang === "ar" ? "إزالة" : "Remove"}
+                      </button>
+                    </div>
+                  )}
+                </div>
 
               </div>
 
@@ -3048,6 +3111,17 @@ export default function CommunicationsTab() {
 
         {/* Message Content */}
         <p className="notif-card-body">{notif.content}</p>
+        {notif.attachmentUrl && (
+          <div style={{ marginTop: "8px", marginBottom: "8px" }}>
+            <a href={notif.attachmentUrl} target="_blank" rel="noreferrer" title={lang === "ar" ? "فتح الصورة بالحجم الكامل" : "Open full image"}>
+              <img
+                src={notif.attachmentUrl}
+                alt={notif.title}
+                style={{ maxWidth: "240px", maxHeight: "160px", objectFit: "cover", borderRadius: "10px", border: "1px solid var(--color-border)" }}
+              />
+            </a>
+          </div>
+        )}
 
         {/* Card Footer */}
         <div className="notif-card-footer">
@@ -3071,21 +3145,42 @@ export default function CommunicationsTab() {
             </span>
           </div>
 
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "5px",
-              color: "var(--color-success)",
-            }}
-          >
-            <CheckCircle2 size={13} />
-            <span>
-              {lang === "ar"
-                ? "تم النشر كإشعار فوري"
-                : "Sent as push notification"}
-            </span>
-          </div>
+          {(() => {
+            const status = notif.receiptStatus || (notif.isRead ? "read" : "sent");
+            const readerNames = (notif.readers || []).map((r) => r.name).filter(Boolean).join("، ");
+            const color = status === "read" ? "#2563eb" : status === "delivered" ? "#64748b" : "#94a3b8";
+            const ticks = status === "sent" ? "✓" : "✓✓";
+            const label =
+              status === "read"
+                ? (lang === "ar"
+                    ? `تمت القراءة${notif.readCount > 0 ? ` (${notif.readCount})` : ""}`
+                    : `Read${notif.readCount > 0 ? ` (${notif.readCount})` : ""}`)
+                : status === "delivered"
+                  ? (lang === "ar"
+                      ? `تم الوصول${notif.deliveredCount > 0 ? ` (${notif.deliveredCount})` : ""}`
+                      : `Delivered${notif.deliveredCount > 0 ? ` (${notif.deliveredCount})` : ""}`)
+                  : (lang === "ar" ? "تم الإرسال" : "Sent");
+
+            return (
+              <div
+                title={readerNames ? `قرأه: ${readerNames}` : label}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  color,
+                  fontWeight: 700,
+                  fontSize: "12px",
+                  padding: "3px 8px",
+                  borderRadius: "8px",
+                  background: status === "read" ? "rgba(37, 99, 235, 0.08)" : "rgba(100, 116, 139, 0.08)",
+                }}
+              >
+                <span style={{ fontWeight: 900, letterSpacing: "-2px", fontSize: "13px" }}>{ticks}</span>
+                <span>{label}</span>
+              </div>
+            );
+          })()}
         </div>
       </div>
     );

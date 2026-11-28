@@ -21,6 +21,8 @@ export default function ParentsTab() {
   const {
     parentUsers,
     loading,
+    parentsError,
+    refetchParents,
     parentsPagination,
     fetchParents,
     handleAddParent,
@@ -240,9 +242,8 @@ export default function ParentsTab() {
       const data = await parentsService.importParents(formData);
       if (data.success) {
         setToastMessage(data.message);
-        const token = localStorage.getItem('auth_token');
-        fetchParents(token);
-        fetchStudents(token);
+        fetchParents({ force: true });
+        fetchStudents({ force: true });
       } else {
         alert(data.message || (lang === 'ar' ? 'حدث خطأ أثناء الاستيراد' : 'Error importing'));
       }
@@ -1002,6 +1003,25 @@ export default function ParentsTab() {
                   </tr>
                 );
               })
+            ) : loading ? (
+              <tr>
+                <td colSpan="8" style={{ padding: '48px 24px', textAlign: 'center', color: 'var(--color-text-secondary)' }}>
+                  {lang === 'ar' ? 'جاري تحميل بيانات أولياء الأمور...' : 'Loading parents...'}
+                </td>
+              </tr>
+            ) : parentsError ? (
+              <tr>
+                <td colSpan="8" style={{ padding: '48px 24px', textAlign: 'center' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '10px' }}>
+                    <span style={{ fontWeight: '600', fontSize: '15px', color: 'var(--color-error)' }}>
+                      {lang === 'ar' ? 'تعذر تحميل بيانات أولياء الأمور' : 'Failed to load parent accounts'}
+                    </span>
+                    <button type="button" className="btn btn-outline btn-sm" onClick={() => refetchParents()}>
+                      {lang === 'ar' ? 'إعادة المحاولة' : 'Retry'}
+                    </button>
+                  </div>
+                </td>
+              </tr>
             ) : (
               <tr>
                 <td colSpan="8" style={{ padding: '48px 24px', textAlign: 'center' }}>

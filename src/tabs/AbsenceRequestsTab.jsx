@@ -105,7 +105,7 @@ export default function AbsenceRequestsTab() {
     if (absenceSubTab === 'roster' && activeClass) {
       // Load all students for the class roster
       const cleanClassId = activeClass.numericId || String(activeClass.id).replace(/\D/g, '');
-      fetchStudents(`?class_id=${cleanClassId}&per_page=100`);
+      fetchStudents({ query: `?class_id=${cleanClassId}&per_page=100` });
     }
   }, [absenceSubTab, activeClass, fetchStudents]);
 

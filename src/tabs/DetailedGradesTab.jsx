@@ -44,7 +44,10 @@ export default function DetailedGradesTab() {
     setShowPrintModal,
     detailedGrades,
     getStudentDetailedGrades,
-    fetchClassGrades
+    fetchClassGrades,
+    bulkSaveStatus,
+    retryFailedBulkGrades,
+    clearBulkSaveStatus,
   } = useApp();
 
   const { allowedClasses: classes } = useAllowedClasses('detailedGrades');
@@ -53,9 +56,9 @@ export default function DetailedGradesTab() {
   const { subjects, fetchSubjects } = useSubjects();
 
   useEffect(() => {
-    fetchClasses(true);
-    fetchSubjects(true);
-    fetchStudents('?per_page=1000');
+    fetchClasses();
+    fetchSubjects();
+    fetchStudents({ query: '?per_page=1000' });
   }, [fetchClasses, fetchSubjects, fetchStudents]);
 
   // State for view controls
@@ -178,12 +181,17 @@ export default function DetailedGradesTab() {
     }
   }, [classesList, selectedClass]);
 
-  // Synchronize default student selector when students list loads
+  // Synchronize default student selector when in student-level view modes
   useEffect(() => {
-    if (students && students.length > 0 && !selectedGradeStudentId) {
+    if (
+      !['class', 'monthlySheet', 'termTransfer', 'finalResults'].includes(viewMode) &&
+      students &&
+      students.length > 0 &&
+      !selectedGradeStudentId
+    ) {
       setSelectedGradeStudentId(students[0].id);
     }
-  }, [students, selectedGradeStudentId, setSelectedGradeStudentId]);
+  }, [viewMode, students, selectedGradeStudentId, setSelectedGradeStudentId]);
 
   // Auto-load grades from database when selected class changes (class-level view modes)
   useEffect(() => {
@@ -896,6 +904,83 @@ export default function DetailedGradesTab() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)', minWidth: 0, width: '100%', maxWidth: '100%' }}>
 
           {/* ==================== SCREEN UI ORCHESTRATION ==================== */}
+          {bulkSaveStatus && bulkSaveStatus.state !== 'idle' && (
+            <div
+              className="no-print"
+              role="status"
+              style={{
+                padding: '10px 14px',
+                borderRadius: '10px',
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '10px',
+                fontSize: '13px',
+                fontWeight: 700,
+                background: bulkSaveStatus.state === 'error'
+                  ? '#fef2f2'
+                  : bulkSaveStatus.state === 'saving'
+                    ? '#eff6ff'
+                    : '#ecfdf5',
+                border: `1px solid ${bulkSaveStatus.state === 'error' ? '#fca5a5' : bulkSaveStatus.state === 'saving' ? '#93c5fd' : '#6ee7b7'}`,
+                color: bulkSaveStatus.state === 'error'
+                  ? '#991b1b'
+                  : bulkSaveStatus.state === 'saving'
+                    ? '#1e40af'
+                    : '#065f46',
+              }}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <span>{bulkSaveStatus.message}</span>
+                {bulkSaveStatus.state === 'error' && bulkSaveStatus.failedItems?.length > 0 && (
+                  <span style={{ fontSize: '11.5px', fontWeight: 600, color: '#b91c1c' }}>
+                    الخلايا المتأثرة: {bulkSaveStatus.failedItems.slice(0, 5).map((f) => `${f.studentName} (${f.subject}) - ${f.errorMessage}`).join(' | ')}
+                    {bulkSaveStatus.failedItems.length > 5 ? ` ...وغيرها (${bulkSaveStatus.failedItems.length - 5})` : ''}
+                  </span>
+                )}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                {bulkSaveStatus.state === 'error' && (
+                  <button
+                    type="button"
+                    onClick={() => retryFailedBulkGrades?.()}
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: '7px',
+                      border: 'none',
+                      background: '#dc2626',
+                      color: '#ffffff',
+                      fontWeight: 800,
+                      fontSize: '12px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    🔄 إعادة محاولة الحفظ
+                  </button>
+                )}
+                {bulkSaveStatus.state !== 'saving' && (
+                  <button
+                    type="button"
+                    onClick={() => clearBulkSaveStatus?.()}
+                    aria-label="إغلاق تنبيه الحفظ"
+                    style={{
+                      padding: '2px 8px',
+                      borderRadius: '6px',
+                      border: '1px solid currentColor',
+                      background: 'transparent',
+                      color: 'inherit',
+                      fontWeight: 800,
+                      fontSize: '12px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           <div className="no-print" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)', minWidth: 0, width: '100%', maxWidth: '100%' }}>
             {viewMode === 'subject' && <SubjectView />}
             {viewMode === 'month' && <MonthView selectedMonth={selectedMonth} />}

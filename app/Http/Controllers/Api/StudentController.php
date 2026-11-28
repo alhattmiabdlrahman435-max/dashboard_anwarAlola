@@ -436,49 +436,60 @@ class StudentController extends Controller implements HasMiddleware
         }
 
         $oldClassId = $student->class_id;
-        $student->update($updateData);
+        $yearId = AcademicYearService::resolveId($request);
 
-        if ($yearId = AcademicYearService::resolveId($request)) {
-            $existingEnrollment = StudentEnrollment::where('student_id', $student->id)
-                ->where('academic_year_id', $yearId)
-                ->first();
+        \Illuminate\Support\Facades\DB::transaction(function () use ($student, $updateData, $request, $yearId, $oldClassId) {
+            $student->update($updateData);
 
-            $newStatus = 'active';
-            if ($request->has('is_active') && !$request->boolean('is_active')) {
-                $newStatus = 'withdrawn';
-            } elseif ($request->filled('enrollment_status')) {
-                $newStatus = $request->input('enrollment_status');
-            } elseif ($existingEnrollment && in_array($existingEnrollment->status, ['supplementary', 'graduated', 'retained', 'transferred', 'promoted'], true)) {
-                $newStatus = $existingEnrollment->status;
-            } elseif (!$student->is_active) {
-                $newStatus = 'withdrawn';
+            if ($yearId) {
+                $existingEnrollment = StudentEnrollment::where('student_id', $student->id)
+                    ->where('academic_year_id', $yearId)
+                    ->first();
+
+                $newStatus = 'active';
+                if ($request->has('is_active') && !$request->boolean('is_active')) {
+                    $newStatus = 'withdrawn';
+                } elseif ($request->filled('enrollment_status')) {
+                    $newStatus = $request->input('enrollment_status');
+                } elseif ($existingEnrollment && in_array($existingEnrollment->status, ['supplementary', 'graduated', 'retained', 'transferred', 'promoted'], true)) {
+                    $newStatus = $existingEnrollment->status;
+                } elseif (!$student->is_active) {
+                    $newStatus = 'withdrawn';
+                }
+
+                StudentEnrollment::updateOrCreate(
+                    [
+                        'student_id' => $student->id,
+                        'academic_year_id' => $yearId,
+                    ],
+                    [
+                        'class_id' => $student->class_id,
+                        'status' => $newStatus,
+                        'tuition_fee' => $student->tuition_fee ?? 0,
+                        'secret_code' => $student->secret_code,
+                    ]
+                );
             }
 
-            StudentEnrollment::updateOrCreate(
-                [
-                    'student_id' => $student->id,
-                    'academic_year_id' => $yearId,
-                ],
-                [
-                    'class_id' => $student->class_id,
-                    'status' => $newStatus,
-                    'tuition_fee' => $student->tuition_fee ?? 0,
-                    'secret_code' => $student->secret_code,
-                ]
-            );
-        }
+            if ($student->class_id && $student->class_id != $oldClassId) {
+                $assignmentsQuery = Assignment::where('class_id', $student->class_id);
+                if ($yearId) {
+                    $assignmentsQuery->forAcademicYear($yearId);
+                }
+                foreach ($assignmentsQuery->get() as $assignment) {
+                    AssignmentSubmission::firstOrCreate([
+                        'assignment_id' => $assignment->id,
+                        'student_id' => $student->id,
+                    ], [
+                        'status' => 'pending',
+                    ]);
+                }
 
-        if ($student->class_id && $student->class_id != $oldClassId) {
-            $assignments = Assignment::where('class_id', $student->class_id)->get();
-            foreach ($assignments as $assignment) {
-                AssignmentSubmission::firstOrCreate([
-                    'assignment_id' => $assignment->id,
-                    'student_id' => $student->id,
-                ], [
-                    'status' => 'pending',
-                ]);
+                \App\Models\Notification::where('student_id', $student->id)
+                    ->where('class_id', $oldClassId)
+                    ->update(['class_id' => $student->class_id]);
             }
-        }
+        });
 
         $student->load(['schoolClass', 'parentUser']);
 

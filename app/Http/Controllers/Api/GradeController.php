@@ -22,7 +22,7 @@ class GradeController extends Controller implements HasMiddleware
     public static function middleware(): array
     {
         return [
-            new Middleware('check.permission:detailedGrades,view', only: ['detailed', 'getByClassAndSubject', 'getByClass']),
+            new Middleware('check.permission:detailedGrades,view', only: ['detailed', 'getByClassAndSubject', 'getByClass', 'topStudents']),
             new Middleware('check.permission:detailedGrades,update', only: ['saveDetailed', 'publishMonthGrades', 'clearSheet', 'copySheet', 'copyMonthGrades', 'clearGradeLevel']),
             new Middleware('check.permission:control,view', only: ['control']),
             new Middleware('check.permission:control,generateSecretCodes', only: ['generateSecretCodes']),
@@ -120,7 +120,19 @@ class GradeController extends Controller implements HasMiddleware
             });
         }
 
-        $mappedGrades = $grades->map(function($grade) use ($assignmentsBySubject) {
+        $isParentCaller = $user && $user->role === 'parent';
+        $mappedGrades = $grades->filter(function ($grade) use ($assignmentsBySubject, $isParentCaller) {
+            if (!$isParentCaller) {
+                return true;
+            }
+            $cfg = $assignmentsBySubject->get($grade->subject_id);
+            $subjectType = $cfg['subject_type'] ?? ($grade->subject?->default_type ?? 'basic');
+            $showInParent = (bool) ($cfg['show_in_parent'] ?? ($grade->subject?->show_in_parent ?? ($subjectType !== 'internal')));
+            if ($subjectType === 'internal' && !$showInParent) {
+                return false;
+            }
+            return true;
+        })->map(function($grade) use ($assignmentsBySubject) {
             // Map term and month to frontend keys if necessary
             $termKey = $grade->term === 1 ? 'term1' : 'term2';
             $monthKey = $grade->month === 0 ? 'final' : ('m' . $grade->month);
@@ -136,6 +148,8 @@ class GradeController extends Controller implements HasMiddleware
                 'subject_type' => $subjectType,
                 'show_in_grade_sheet' => (bool) ($cfg['show_in_grade_sheet'] ?? ($grade->subject?->show_in_grade_sheet ?? true)),
                 'show_in_certificate' => (bool) ($cfg['show_in_certificate'] ?? ($grade->subject?->show_in_certificate ?? true)),
+                'show_in_control' => (bool) ($cfg['show_in_control'] ?? ($grade->subject?->show_in_control ?? ($subjectType === 'basic'))),
+                'show_in_parent' => (bool) ($cfg['show_in_parent'] ?? ($grade->subject?->show_in_parent ?? ($subjectType !== 'internal'))),
                 'term' => $termKey,
                 'month' => $isDesc ? 'final' : $monthKey,
                 'hw_grade' => $isDesc ? null : $grade->homework,
@@ -155,7 +169,10 @@ class GradeController extends Controller implements HasMiddleware
         // Ensure assigned class subjects (especially descriptive subjects, and basic subjects in an unlocked term)
         // appear in the payload whenever the student has published grades in that term (for parents) or for staff callers.
         $assignmentsToSynthesize = ($user && $user->role === 'parent')
-            ? $assignmentsBySubject
+            ? $assignmentsBySubject->filter(function ($cfg) {
+                $st = $cfg['subject_type'] ?? 'basic';
+                return !($st === 'internal' && !($cfg['show_in_parent'] ?? false));
+            })
             : $assignmentsBySubject->filter(fn($cfg) => ($cfg['subject_type'] ?? 'basic') === 'descriptive');
         if ($assignmentsToSynthesize->isNotEmpty()) {
             $subjModels = \App\Models\Subject::whereIn('id', $assignmentsToSynthesize->keys()->all())->get()->keyBy('id');
@@ -1894,6 +1911,21 @@ class GradeController extends Controller implements HasMiddleware
         return response()->json(['success' => true, 'deleted' => $deleted, 'message' => "تم مسح درجات $deleted طالب من الكشف."]);
     }
 
+    /** يتحقق من نوع المادة داخل فصل معين (numeric أم descriptive) */
+    private function resolveClassSubjectType(int $classId, int $subjectId): string
+    {
+        $pivot = \DB::table('teacher_subjects')
+            ->where('class_id', $classId)
+            ->where('subject_id', $subjectId)
+            ->whereNotNull('subject_type')
+            ->first();
+        if ($pivot && !empty($pivot->subject_type)) {
+            return \App\Services\SubjectClassificationService::normalizeType($pivot->subject_type);
+        }
+        $subject = \App\Models\Subject::find($subjectId);
+        return \App\Services\SubjectClassificationService::normalizeType($subject->default_type ?? 'basic');
+    }
+
     /** POST /grades/copy-sheet — نسخ (أو نقل) درجات كشف مادة إلى كشف مادة أخرى لنفس الصف والشهر والترم */
     public function copySheet(Request $request)
     {
@@ -1904,65 +1936,133 @@ class GradeController extends Controller implements HasMiddleware
             'term' => 'required|string|in:term1,term2,1,2',
             'month' => 'required|string|in:m1,m2,m3,1,2,3',
             'move' => 'sometimes|boolean',
+            'overwrite' => 'sometimes|boolean',
         ]);
         if ($deny = $this->denySheetActionIfUnauthorized($request, (int) $request->class_id)) {
             return $deny;
         }
         [$term, $month] = $this->sheetKeys($request);
         $yearId = AcademicYearService::resolveId($request);
-        $studentIds = $this->classStudentIdsForYear((int) $request->class_id, $yearId);
+        $classId = (int) $request->class_id;
+        $fromSubjId = (int) $request->from_subject_id;
+        $toSubjId = (int) $request->to_subject_id;
 
+        $lockSvc = app(\App\Services\OperationLockService::class);
+        if ($lockResp = $lockSvc->gradeLockResponse($lockSvc->findGradeLock($yearId, $term, $month === 0 ? 'final' : 'month', $month, $classId))) {
+            return $lockResp;
+        }
+
+        $fromType = $this->resolveClassSubjectType($classId, $fromSubjId);
+        $toType = $this->resolveClassSubjectType($classId, $toSubjId);
+        $fromIsDesc = ($fromType === 'descriptive');
+        $toIsDesc = ($toType === 'descriptive');
+        if ($fromIsDesc !== $toIsDesc) {
+            return response()->json([
+                'success' => false,
+                'message' => 'لا يمكن نسخ الدرجات بين مادة رقمية ومادة تقديرية غير متوافقة.',
+            ], 422);
+        }
+
+        $studentIds = $this->classStudentIdsForYear($classId, $yearId);
         $sources = Grade::forAcademicYear($yearId)
             ->whereIn('student_id', $studentIds)
-            ->where('subject_id', $request->from_subject_id)
+            ->where('subject_id', $fromSubjId)
             ->where('term', $term)->where('month', $month)
             ->where('is_control', false)->get();
 
+        if ($sources->isEmpty()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'لا توجد درجات في المادة المصدر لنسخها.',
+            ], 404);
+        }
+
+        $overwrite = $request->boolean('overwrite', true);
+        $move = $request->boolean('move', false);
         $count = 0;
-        \DB::transaction(function () use ($sources, $request, $term, $month, $yearId, &$count) {
+        $skippedExisting = 0;
+
+        \DB::transaction(function () use ($sources, $toSubjId, $term, $month, $yearId, $overwrite, $move, $fromIsDesc, &$count, &$skippedExisting) {
             foreach ($sources as $src) {
-                Grade::updateOrCreate(
-                    [
-                        'academic_year_id' => $yearId,
-                        'student_id' => $src->student_id,
-                        'subject_id' => $request->to_subject_id,
-                        'term' => $term,
-                        'month' => $month,
-                        'is_control' => false,
-                    ],
-                    [
-                        'homework' => $src->homework,
-                        'attendance' => $src->attendance,
-                        'behavior' => $src->behavior,
-                        'oral' => $src->oral,
-                        'written' => $src->written,
-                    ]
-                );
+                $targetGrade = Grade::firstOrNew([
+                    'academic_year_id' => $yearId,
+                    'student_id' => $src->student_id,
+                    'subject_id' => $toSubjId,
+                    'term' => $term,
+                    'month' => $month,
+                    'is_control' => false,
+                ]);
+
+                if (!$overwrite && $targetGrade->exists) {
+                    $skippedExisting++;
+                    continue;
+                }
+
+                if ($fromIsDesc) {
+                    $targetGrade->descriptive_grade = $src->descriptive_grade;
+                } else {
+                    $targetGrade->homework = $src->homework;
+                    $targetGrade->attendance = $src->attendance;
+                    $targetGrade->behavior = $src->behavior;
+                    $targetGrade->oral = $src->oral;
+                    $targetGrade->written = $src->written;
+                }
+                $targetGrade->save();
                 $count++;
-                if ($request->boolean('move')) {
+                if ($move) {
                     $src->delete();
                 }
             }
         });
 
-        $verb = $request->boolean('move') ? 'نقل' : 'نسخ';
-        return response()->json(['success' => true, 'count' => $count, 'message' => "تم $verb درجات $count طالب إلى الكشف الجديد."]);
+        $verb = $move ? 'نقل' : 'نسخ';
+        return response()->json([
+            'success' => true,
+            'count' => $count,
+            'skipped_existing' => $skippedExisting,
+            'message' => "تم $verb درجات $count طالب إلى الكشف الجديد" . ($skippedExisting > 0 ? " (وتجاوز $skippedExisting سجل موجود)." : "."),
+        ]);
     }
 
-    /** POST /grades/copy-month — نسخ درجات شهر سابق إلى شهر لاحق للشعبة (مع احترام قفل الدرجات) (P5) */
+    /** POST /grades/copy-month — نسخ درجات شهر سابق إلى شهر لاحق (كشف واحد أو جميع المواد وجميع الشعب) */
     public function copyMonthGrades(Request $request)
     {
         $request->validate([
-            'class_id' => 'required|integer|exists:classes,id',
+            'scope' => 'nullable|string|in:single_sheet,class_all_subjects,all_classes_subject,all_classes_all_subjects',
+            'class_id' => 'nullable|integer|exists:classes,id',
             'term' => 'required|string|in:term1,term2,1,2',
             'from_month' => 'required|string|in:m1,m2,1,2',
             'to_month' => 'required|string|in:m2,m3,2,3',
             'subject_id' => 'nullable|integer|exists:subjects,id',
             'overwrite' => 'nullable|boolean',
+            'dry_run' => 'nullable|boolean',
         ]);
 
-        if ($deny = $this->denySheetActionIfUnauthorized($request, (int) $request->class_id)) {
-            return $deny;
+        $scope = $request->input('scope');
+        if (!$scope) {
+            if ($request->filled('class_id') && $request->filled('subject_id')) {
+                $scope = 'single_sheet';
+            } elseif ($request->filled('class_id')) {
+                $scope = 'class_all_subjects';
+            } elseif ($request->filled('subject_id')) {
+                $scope = 'all_classes_subject';
+            } else {
+                $scope = 'all_classes_all_subjects';
+            }
+        }
+
+        $needsClassId = in_array($scope, ['single_sheet', 'class_all_subjects'], true);
+        if ($needsClassId && !$request->filled('class_id')) {
+            return response()->json(['success' => false, 'message' => 'يرجى تحديد الفصل الدراسي المطلوب.'], 422);
+        }
+        $needsSubjectId = in_array($scope, ['single_sheet', 'all_classes_subject'], true);
+        if ($needsSubjectId && !$request->filled('subject_id')) {
+            return response()->json(['success' => false, 'message' => 'يرجى تحديد المادة المطلوبة.'], 422);
+        }
+
+        $user = $request->user();
+        if (!$user || $user->role === 'teacher') {
+            return response()->json(['success' => false, 'message' => 'نسخ درجات الشهر السابق متاح للإدارة فقط.'], 403);
         }
 
         $term = in_array((string)$request->term, ['term1', '1'], true) ? 1 : 2;
@@ -1973,61 +2073,174 @@ class GradeController extends Controller implements HasMiddleware
             return response()->json(['success' => false, 'message' => 'يجب أن يكون الشهر المنسوخ منه سابقاً للشهر المنسوخ إليه.'], 422);
         }
 
+        $scopedClassIds = PermissionService::getScopedClassIds($user, 'detailedGrades');
+        if ($needsClassId) {
+            $reqClassId = (int) $request->class_id;
+            if ($scopedClassIds !== null && !in_array($reqClassId, array_map('intval', $scopedClassIds), true)) {
+                return response()->json(['success' => false, 'message' => 'غير مصرح لك بالتعديل على درجات هذا الصف.'], 403);
+            }
+            $targetClassIds = [$reqClassId];
+        } else {
+            $allClassIds = \App\Models\SchoolClass::pluck('id')->map(fn($id) => (int)$id)->toArray();
+            $targetClassIds = $scopedClassIds !== null
+                ? array_values(array_intersect($allClassIds, array_map('intval', $scopedClassIds)))
+                : $allClassIds;
+        }
+
+        if (empty($targetClassIds)) {
+            return response()->json(['success' => false, 'message' => 'لا توجد شعب متاحة ضمن صلاحياتك.'], 403);
+        }
+
         $yearId = AcademicYearService::resolveId($request);
         $lockSvc = app(\App\Services\OperationLockService::class);
-        if ($lockResp = $lockSvc->gradeLockResponse($lockSvc->findGradeLock($yearId, $term, 'month', $toMonth, (int) $request->class_id))) {
-            return $lockResp;
-        }
-
-        $studentIds = $this->classStudentIdsForYear((int) $request->class_id, $yearId);
-        $query = Grade::forAcademicYear($yearId)
-            ->whereIn('student_id', $studentIds)
-            ->where('term', $term)
-            ->where('month', $fromMonth)
-            ->where('is_control', false);
-
-        if ($request->filled('subject_id')) {
-            $query->where('subject_id', (int) $request->subject_id);
-        }
-
-        $sources = $query->get();
-        if ($sources->isEmpty()) {
-            return response()->json(['success' => false, 'message' => 'لا توجد درجات مسجلة في الشهر السابق لنسخها.'], 404);
-        }
-
         $overwrite = $request->boolean('overwrite', false);
-        $copiedCount = 0;
+        $dryRun = $request->boolean('dry_run', false);
+        $filterSubjectId = $needsSubjectId ? (int) $request->subject_id : null;
 
-        \DB::transaction(function () use ($sources, $term, $toMonth, $yearId, $overwrite, &$copiedCount) {
-            foreach ($sources as $src) {
-                $targetGrade = Grade::firstOrNew([
-                    'academic_year_id' => $yearId,
-                    'student_id' => $src->student_id,
-                    'subject_id' => $src->subject_id,
-                    'term' => $term,
-                    'month' => $toMonth,
-                    'is_control' => false,
-                ]);
+        // If single class is explicitly requested and locked, return the lock response immediately
+        if ($needsClassId && count($targetClassIds) === 1) {
+            if ($lockResp = $lockSvc->gradeLockResponse($lockSvc->findGradeLock($yearId, $term, 'month', $toMonth, $targetClassIds[0]))) {
+                return $lockResp;
+            }
+        }
 
-                if (!$overwrite && $targetGrade->exists && ($targetGrade->homework > 0 || $targetGrade->attendance > 0 || $targetGrade->behavior > 0 || $targetGrade->oral > 0 || $targetGrade->written > 0)) {
-                    continue;
-                }
-
-                $targetGrade->homework = $src->homework;
-                $targetGrade->attendance = $src->attendance;
-                $targetGrade->behavior = $src->behavior;
-                $targetGrade->oral = $src->oral;
-                $targetGrade->written = $src->written;
-                $targetGrade->save();
-                $copiedCount++;
+        // Preload descriptive subject map per class & subject defaults
+        $subjectDefaults = \App\Models\Subject::pluck('default_type', 'id')->toArray();
+        $classPivotTypes = [];
+        \DB::table('teacher_subjects')->whereIn('class_id', $targetClassIds)->whereNotNull('subject_type')->get()->each(function ($row) use (&$classPivotTypes) {
+            if (!empty($row->subject_type)) {
+                $classPivotTypes[(int)$row->class_id][(int)$row->subject_id] = \App\Services\SubjectClassificationService::normalizeType($row->subject_type);
             }
         });
 
+        $copiedCount = 0;
+        $overwrittenCount = 0;
+        $skippedExisting = 0;
+        $skippedLocked = 0;
+        $skippedIncompatible = 0;
+        $skippedReasons = [];
+        $affectedClasses = [];
+        $affectedSubjects = [];
+        $sourceTotal = 0;
+
+        $runCopy = function () use (
+            $targetClassIds, $yearId, $term, $fromMonth, $toMonth, $filterSubjectId,
+            $overwrite, $dryRun, $lockSvc, $subjectDefaults, $classPivotTypes,
+            &$copiedCount, &$overwrittenCount, &$skippedExisting, &$skippedLocked,
+            &$skippedIncompatible, &$skippedReasons, &$affectedClasses, &$affectedSubjects, &$sourceTotal
+        ) {
+            foreach ($targetClassIds as $cid) {
+                if ($lockSvc->findGradeLock($yearId, $term, 'month', $toMonth, $cid)) {
+                    $skippedLocked++;
+                    $skippedReasons[] = "الشعبة #{$cid} مغلقة للتعديل في هذا الشهر";
+                    continue;
+                }
+
+                $studentIds = $this->classStudentIdsForYear($cid, $yearId);
+                if ($studentIds->isEmpty()) {
+                    continue;
+                }
+
+                $query = Grade::forAcademicYear($yearId)
+                    ->whereIn('student_id', $studentIds)
+                    ->where('term', $term)
+                    ->where('month', $fromMonth)
+                    ->where('is_control', false);
+
+                if ($filterSubjectId !== null) {
+                    $query->where('subject_id', $filterSubjectId);
+                }
+
+                $sources = $query->get();
+                if ($sources->isEmpty()) {
+                    continue;
+                }
+
+                $existingTargets = Grade::forAcademicYear($yearId)
+                    ->whereIn('student_id', $studentIds)
+                    ->when($filterSubjectId !== null, fn($q) => $q->where('subject_id', $filterSubjectId))
+                    ->where('term', $term)
+                    ->where('month', $toMonth)
+                    ->where('is_control', false)
+                    ->get()
+                    ->keyBy(fn($g) => "{$g->student_id}:{$g->subject_id}");
+
+                foreach ($sources as $src) {
+                    $sid = (int) $src->subject_id;
+                    $type = $classPivotTypes[$cid][$sid] ?? ($subjectDefaults[$sid] ?? 'basic');
+                    if ($type === 'descriptive') {
+                        $skippedIncompatible++;
+                        continue;
+                    }
+
+                    $sourceTotal++;
+                    $key = "{$src->student_id}:{$sid}";
+                    $targetGrade = $existingTargets->get($key);
+
+                    if ($targetGrade) {
+                        if (!$overwrite) {
+                            $skippedExisting++;
+                            continue;
+                        }
+                        $overwrittenCount++;
+                    } else {
+                        $targetGrade = new Grade([
+                            'academic_year_id' => $yearId,
+                            'student_id' => $src->student_id,
+                            'subject_id' => $sid,
+                            'term' => $term,
+                            'month' => $toMonth,
+                            'is_control' => false,
+                        ]);
+                    }
+
+                    if (!$dryRun) {
+                        $targetGrade->homework = $src->homework;
+                        $targetGrade->attendance = $src->attendance;
+                        $targetGrade->behavior = $src->behavior;
+                        $targetGrade->oral = $src->oral;
+                        $targetGrade->written = $src->written;
+                        $targetGrade->save();
+                    }
+
+                    $copiedCount++;
+                    $affectedClasses[$cid] = true;
+                    $affectedSubjects[$sid] = true;
+                }
+            }
+        };
+
+        if ($dryRun) {
+            $runCopy();
+        } else {
+            \DB::transaction($runCopy);
+        }
+
+        if (!$dryRun && $sourceTotal === 0 && $skippedLocked === 0) {
+            return response()->json([
+                'success' => false,
+                'message' => 'لا توجد درجات مسجلة في الشهر السابق ضمن النطاق المحدد لنسخها.',
+            ], 404);
+        }
+
         $monthNames = [1 => 'الأول', 2 => 'الثاني', 3 => 'الثالث'];
+        $msg = $dryRun
+            ? "معاينة: سيتم نسخ {$copiedCount} سجل"
+            : "تم نسخ درجات الشهر {$monthNames[$fromMonth]} إلى الشهر {$monthNames[$toMonth]} بنجاح ({$copiedCount} سجل).";
+
         return response()->json([
             'success' => true,
-            'message' => "تم نسخ درجات الشهر {$monthNames[$fromMonth]} إلى الشهر {$monthNames[$toMonth]} بنجاح (تم تحديث {$copiedCount} سجل).",
+            'dry_run' => $dryRun,
+            'scope' => $scope,
+            'message' => $msg,
             'copied_count' => $copiedCount,
+            'overwritten_count' => $overwrittenCount,
+            'skipped_existing' => $skippedExisting,
+            'skipped_locked' => $skippedLocked,
+            'skipped_incompatible' => $skippedIncompatible,
+            'classes_affected' => count($affectedClasses),
+            'subjects_affected' => count($affectedSubjects),
+            'skipped_reasons' => array_slice(array_values(array_unique($skippedReasons)), 0, 10),
         ]);
     }
 
@@ -2065,6 +2278,51 @@ class GradeController extends Controller implements HasMiddleware
             'students_count' => $studentIds->count(),
             'grade_ar' => $gradeAr,
             'message' => "تم مسح {$deleted} سجل درجة لطلاب ({$gradeAr}) في العام الدراسي المحدد.",
+        ]);
+    }
+
+    /**
+     * GET /grades/top-students — استخراج الخمسة الأوائل حسب قواعد الفرع والصف والشعب (ملحق 3)
+     */
+    public function topStudents(Request $request)
+    {
+        $user = $request->user();
+        $scopedClassIds = PermissionService::getScopedClassIds($user, 'detailedGrades');
+        $yearId = AcademicYearService::resolveId($request);
+
+        $scope = (string) $request->input('scope', 'term1');
+        if (!in_array($scope, ['term1', 'term2', 'yearly'], true)) {
+            $scope = 'term1';
+        }
+        $passingPct = (float) $request->input('passing_pct', 50);
+
+        $query = \App\Models\SchoolClass::query()->orderBy('id');
+        if ($scopedClassIds !== null) {
+            $query->whereIn('id', $scopedClassIds);
+        }
+        if ($request->filled('branch') && in_array($request->input('branch'), ['boys', 'girls'], true)) {
+            $query->where('branch', $request->input('branch'));
+        }
+        if ($request->filled('class_id')) {
+            $cls = \App\Models\SchoolClass::find((int) $request->input('class_id'));
+            if ($cls) {
+                $mode = \App\Services\TopStudentsService::getSelectionMode($cls->branch, $cls->grade_ar);
+                if ($mode === 'per_grade') {
+                    $query->where('branch', $cls->branch)->where('grade_ar', $cls->grade_ar);
+                } else {
+                    $query->where('id', $cls->id);
+                }
+            }
+        }
+
+        $classes = $query->get();
+        $groups = \App\Services\TopStudentsService::compute($classes, $scope, $yearId, $passingPct);
+
+        return response()->json([
+            'success' => true,
+            'scope' => $scope,
+            'academic_year_id' => $yearId,
+            'groups' => $groups,
         ]);
     }
 }

@@ -93,7 +93,38 @@ class AssignmentController extends Controller implements HasMiddleware
         $perPage = (int) $request->input('per_page', 20);
         $paginator = $query->paginate($perPage);
         $assignments = $paginator->getCollection();
-        
+
+        // Attach delivery/read receipt status from linked assignment notifications
+        $assignIds = $assignments->pluck('id')->all();
+        $receiptByAssign = [];
+        if (!empty($assignIds)) {
+            $notifs = \App\Models\Notification::whereIn('assignment_id', $assignIds)
+                ->withCount([
+                    'reads as delivered_count' => fn($q) => $q->where(fn($w) => $w->whereNotNull('delivered_at')->orWhereNotNull('read_at')),
+                    'reads as read_count' => fn($q) => $q->whereNotNull('read_at'),
+                ])
+                ->get(['id', 'assignment_id', 'is_read']);
+            foreach ($notifs as $n) {
+                $aid = (int) $n->assignment_id;
+                $dc = (int) ($n->delivered_count ?? 0);
+                $rc = (int) ($n->read_count ?? 0);
+                $status = ($rc > 0 || (bool) $n->is_read) ? 'read' : ($dc > 0 ? 'delivered' : 'sent');
+                $receiptByAssign[$aid] = [
+                    'receipt_status' => $status,
+                    'delivered_count' => $dc,
+                    'read_count' => $rc,
+                ];
+            }
+        }
+        $assignments = $assignments->map(function ($a) use ($receiptByAssign) {
+            $arr = $a->toArray();
+            $rec = $receiptByAssign[(int) $a->id] ?? ['receipt_status' => 'sent', 'delivered_count' => 0, 'read_count' => 0];
+            $arr['receipt_status'] = $rec['receipt_status'];
+            $arr['delivered_count'] = $rec['delivered_count'];
+            $arr['read_count'] = $rec['read_count'];
+            return $arr;
+        });
+
         return response()->json([
             'success' => true,
             'assignments' => $assignments,

@@ -1,7 +1,9 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useState, useEffect, useCallback, useContext, useMemo } from "react";
+import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { StudentsContext } from "./StudentsContext";
 import { useApp } from "../../context/AppContext";
 import { useAuth } from "../Auth/useAuth";
+import { AcademicYearContext } from "../AcademicYear/AcademicYearContext";
 import { useClasses } from "../Classes/useClasses";
 import { useParents } from "../Parents/useParents";
 import { useAttendance } from "../Attendance/useAttendance";
@@ -18,29 +20,16 @@ export default function StudentsProvider({ children }) {
   const { smsLogs, setSmsLogs } = useNotifications();
   const { setGrades, setToastMessage, t, lang } = useApp();
 
-  const [rawStudents, setRawStudents] = useState([]);
-  const [isStale, setIsStale] = useState(true);
-  const [loading, setLoading] = useState(false);
-  const [studentsPagination, setStudentsPagination] = useState({
-    total: 0,
-    lastPage: 1,
-    from: 0,
-    to: 0,
-    currentPage: 1,
-    perPage: 20,
-  });
-  const [statusCounts, setStatusCounts] = useState({
-    all: 0,
-    active: 0,
-    supplementary: 0,
-    graduated: 0,
-    withdrawn: 0,
-    retained: 0,
-  });
+  const academicYearId = useContext(AcademicYearContext)?.selectedYearId || localStorage.getItem("selected_academic_year_id") || "default";
+  const queryClient = useQueryClient();
 
-  const fetchRequestRef = useRef(0);
-  // AbortController for in-flight student fetch
-  const abortRef = useRef(null);
+  const [activeQueryString, setActiveQueryString] = useState("?page=1&per_page=20");
+  const [hasRequestedStudents, setHasRequestedStudents] = useState(false);
+
+  const studentsQueryKey = useMemo(
+    () => ["students", academicYearId, activeQueryString],
+    [academicYearId, activeQueryString]
+  );
 
   // Print & Modal states
   const [showCardVisualizerModal, setShowCardVisualizerModal] = useState(false);
@@ -52,151 +41,184 @@ export default function StudentsProvider({ children }) {
   );
   const [printStudentObject, setPrintStudentObject] = useState(null);
 
-  /**
-   * fetchStudents — supports two call signatures:
-   *   fetchStudents()           — legacy: uses stale guard, fetches page 1
-   *   fetchStudents(queryString) — paginated: fetches with full query string
-   *   fetchStudents(true)       — force refresh with current queryString
-   */
-  const lastStudentsQueryRef = useRef(null);
-  const stateRef = useRef({ isStale: true, count: 0 });
-  stateRef.current = { isStale, count: rawStudents.length };
-
-  const fetchStudents = useCallback((arg) => {
-    const isForce = arg === true;
-    const isQueryString = typeof arg === "string";
-    const queryString = isQueryString ? arg : "?page=1&per_page=20";
-
-    if (
-      !isForce &&
-      !stateRef.current.isStale &&
-      stateRef.current.count > 0 &&
-      lastStudentsQueryRef.current === queryString
-    ) {
-      return;
-    }
-    lastStudentsQueryRef.current = queryString;
-
-    // Cancel any in-flight request
-    if (abortRef.current) {
-      abortRef.current.abort();
-    }
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    const reqId = ++fetchRequestRef.current;
-    setLoading(true);
-    studentsService
-      .getStudents(queryString)
-      .then((data) => {
-        if (controller.signal.aborted) return;
-        if (reqId !== fetchRequestRef.current) return;
-        if (!localStorage.getItem("auth_token")) return;
-        if (data.success) {
-          const mapped = (data.students || []).map((st) => ({
-            id: Number(st.id),
-            class_id: st.class_id,
-            parentId: st.parent_id,
-            name: st.name_ar,
-            nameEn: st.name_en,
-            grade: st.grade,
-            gradeEn: st.gradeEn,
-            section: st.section,
-            sectionEn: st.sectionEn,
-            parentName: st.parentName,
-            parentNameEn: st.parentNameEn,
-            parentNationalId: st.parentNationalId,
-            phone: st.phone,
-            status: st.status,
-            time: st.time,
-            qrCode: st.qrCode,
-            student_code: st.student_code || st.qrCode || "",
-            photo: st.photo,
-            parentPhoto: "🧔",
-            tuitionFee: st.tuition_fee,
-            enrollment_status: st.enrollment_status,
-            isActive: st.is_active,
-            gender: st.gender || "",
-            seatNumber: st.seat_number || "",
-            secretCode: st.secret_code || "",
-          }));
-          setRawStudents(mapped);
-          setIsStale(false);
-          if (data.status_counts) {
-            setStatusCounts(data.status_counts);
-          }
-
-          // Update pagination metadata
-          const pg = data.pagination || data.meta || {};
-          setStudentsPagination({
-            total: pg.total ?? data.total ?? mapped.length,
-            lastPage: pg.last_page ?? data.last_page ?? 1,
-            from: pg.from ?? data.from ?? 1,
-            to: pg.to ?? data.to ?? mapped.length,
-            currentPage: pg.current_page ?? data.current_page ?? 1,
-            perPage: pg.per_page ?? data.per_page ?? mapped.length,
-          });
-        }
-      })
-      .catch((err) => {
-        if (err.name === "AbortError" || controller.signal.aborted) return;
-        if (reqId !== fetchRequestRef.current) return;
-        console.error("Error fetching students:", err);
-        setToastMessage(err.message, "error");
-      })
-      .finally(() => {
-        if (reqId === fetchRequestRef.current) {
-          setLoading(false);
-          abortRef.current = null;
-        }
-      });
+  const mapStudentsPayload = useCallback((data) => {
+    const rawList = data?.students ?? data?.data ?? data?.items ?? [];
+    const mapped = (Array.isArray(rawList) ? rawList : []).map((st) => ({
+      id: Number(st.id),
+      class_id: st.class_id,
+      parentId: st.parent_id,
+      name: st.name_ar,
+      nameEn: st.name_en,
+      grade: st.grade,
+      gradeEn: st.gradeEn,
+      section: st.section,
+      sectionEn: st.sectionEn,
+      parentName: st.parentName,
+      parentNameEn: st.parentNameEn,
+      parentNationalId: st.parentNationalId,
+      phone: st.phone,
+      status: st.status,
+      time: st.time,
+      qrCode: st.qrCode,
+      student_code: st.student_code || st.qrCode || "",
+      photo: st.photo,
+      parentPhoto: "🧔",
+      tuitionFee: st.tuition_fee,
+      enrollment_status: st.enrollment_status,
+      isActive: st.is_active,
+      gender: st.gender || "",
+      seatNumber: st.seat_number || "",
+      secretCode: st.secret_code || "",
+    }));
+    const pg = data?.pagination || data?.meta || {};
+    return {
+      students: mapped,
+      statusCounts: data?.status_counts || {
+        all: 0,
+        active: 0,
+        supplementary: 0,
+        graduated: 0,
+        withdrawn: 0,
+        retained: 0,
+      },
+      pagination: {
+        total: pg.total ?? data?.total ?? mapped.length,
+        lastPage: pg.last_page ?? data?.last_page ?? 1,
+        from: pg.from ?? data?.from ?? 1,
+        to: pg.to ?? data?.to ?? mapped.length,
+        currentPage: pg.current_page ?? data?.current_page ?? 1,
+        perPage: pg.per_page ?? data?.per_page ?? mapped.length,
+      },
+    };
   }, []);
 
-  // Fetch students when authenticated
-  useEffect(() => {
-    if (!isAuthenticated) {
-      setRawStudents([]);
-      setIsStale(true);
+  const studentsQuery = useQuery({
+    queryKey: studentsQueryKey,
+    queryFn: async ({ signal }) => {
+      const data = await studentsService.getStudents(activeQueryString, { signal });
+      if (!data?.success) {
+        throw new Error(data?.message || "تعذر تحميل بيانات الطلاب");
+      }
+      return mapStudentsPayload(data);
+    },
+    placeholderData: keepPreviousData,
+    enabled: Boolean(isAuthenticated && hasRequestedStudents),
+  });
+
+  const rawStudents = useMemo(() => studentsQuery.data?.students || [], [studentsQuery.data]);
+  const studentsPagination = studentsQuery.data?.pagination || {
+    total: 0,
+    lastPage: 1,
+    from: 0,
+    to: 0,
+    currentPage: 1,
+    perPage: 20,
+  };
+  const statusCounts = studentsQuery.data?.statusCounts || {
+    all: 0,
+    active: 0,
+    supplementary: 0,
+    graduated: 0,
+    withdrawn: 0,
+    retained: 0,
+  };
+  const loading = !studentsQuery.data && !studentsQuery.isError;
+  const isError = studentsQuery.isError;
+  const studentsError = studentsQuery.error;
+  const refetchStudents = studentsQuery.refetch;
+
+  const setRawStudents = useCallback(
+    (updater) => {
+      queryClient.setQueryData(studentsQueryKey, (prev) => {
+        const base = prev || mapStudentsPayload({});
+        const nextStudents = typeof updater === "function" ? updater(base.students) : updater;
+        return { ...base, students: nextStudents };
+      });
+    },
+    [queryClient, studentsQueryKey, mapStudentsPayload]
+  );
+
+  /**
+   * fetchStudents — explicit & isolated per queryString via TanStack Query:
+   *   fetchStudents({ force: true, query: '?page=1&per_page=20' })
+   *   fetchStudents('?per_page=1000')
+   *   fetchStudents(true)
+   */
+  const fetchStudents = useCallback((arg) => {
+    let isForce = false;
+    let nextQuery = null;
+
+    if (arg && typeof arg === "object" && !Array.isArray(arg)) {
+      isForce = Boolean(arg.force);
+      if (typeof arg.query === "string" && arg.query.startsWith("?")) {
+        nextQuery = arg.query;
+      }
+    } else if (arg === true) {
+      isForce = true;
+    } else if (typeof arg === "string" && arg.startsWith("?")) {
+      nextQuery = arg;
     }
-  }, [isAuthenticated]);
+
+    const targetQuery = nextQuery || activeQueryString;
+    if (nextQuery && nextQuery !== activeQueryString) {
+      setActiveQueryString(nextQuery);
+    }
+    setHasRequestedStudents(true);
+
+    if (isForce) {
+      return queryClient.invalidateQueries({ queryKey: ["students"] });
+    }
+    return queryClient.ensureQueryData({
+      queryKey: ["students", academicYearId, targetQuery],
+      queryFn: async ({ signal }) => {
+        const data = await studentsService.getStudents(targetQuery, { signal });
+        return data?.success ? mapStudentsPayload(data) : mapStudentsPayload({});
+      },
+    });
+  }, [activeQueryString, academicYearId, queryClient, mapStudentsPayload]);
 
   const todayStr = new Date().toISOString().split("T")[0];
 
-  // Derived student representation from raw students + parent info + attendance
-  const students = useMemo(() => {
-    return rawStudents.map((s) => {
-      let parentName = s.parentName;
-      let parentNameEn = s.parentNameEn;
-      let phone = s.phone;
-      let parentNationalId = s.parentNationalId;
+  const enrichStudents = useCallback(
+    (list) => {
+      return (list || []).map((s) => {
+        let parentName = s.parentName;
+        let parentNameEn = s.parentNameEn;
+        let phone = s.phone;
+        let parentNationalId = s.parentNationalId;
 
-      if (parentNationalId) {
-        const parent = parentUsers.find(
-          (p) => p.nationalId === parentNationalId,
-        );
-        if (parent) {
-          parentName = parent.name;
-          parentNameEn = parent.nameEn;
-          phone = parent.phone;
+        if (parentNationalId) {
+          const parent = parentUsers.find(
+            (p) => p.nationalId === parentNationalId,
+          );
+          if (parent) {
+            parentName = parent.name;
+            parentNameEn = parent.nameEn;
+            phone = parent.phone;
+          }
         }
-      }
 
-      const record = attendanceRecords.find(
-        (r) => r.studentId === s.id && r.date === todayStr,
-      );
-      const status = record ? record.status : "absent";
-      const time = record ? record.time : "--:--";
+        const record = attendanceRecords.find(
+          (r) => r.studentId === s.id && r.date === todayStr,
+        );
+        const status = record ? record.status : "absent";
+        const time = record ? record.time : "--:--";
 
-      return {
-        ...s,
-        parentName,
-        parentNameEn,
-        phone,
-        status,
-        time,
-      };
-    });
-  }, [rawStudents, parentUsers, attendanceRecords, todayStr]);
+        return {
+          ...s,
+          parentName,
+          parentNameEn,
+          phone,
+          status,
+          time,
+        };
+      });
+    },
+    [parentUsers, attendanceRecords, todayStr],
+  );
+
+  // Derived student representation from raw students + parent info + attendance
+  const students = useMemo(() => enrichStudents(rawStudents), [enrichStudents, rawStudents]);
 
   // Auto trigger absent parent SMS log alert after 10 AM (simulated)
   useEffect(() => {
@@ -283,7 +305,13 @@ export default function StudentsProvider({ children }) {
                 };
                 setGrades((prev) => [...prev, addedGrade]);
 
-                setToastMessage(t.successToast);
+                queryClient.invalidateQueries({ queryKey: ["students"] });
+              queryClient.invalidateQueries({ queryKey: ["classes"] });
+              queryClient.invalidateQueries({ queryKey: ["classGrades"] });
+              queryClient.invalidateQueries({ queryKey: ["reports"] });
+              queryClient.invalidateQueries({ queryKey: ["financeStudents"] });
+              queryClient.invalidateQueries({ queryKey: ["parents"] });
+              setToastMessage(t.successToast);
                 setTimeout(() => setToastMessage(""), 4000);
                 return { success: true, student: data.student };
               } else {
@@ -291,7 +319,13 @@ export default function StudentsProvider({ children }) {
                   lang === "ar"
                     ? "فشل إضافة الطالب في قاعدة البيانات"
                     : "Failed to add student to database";
-                setToastMessage(msg);
+                queryClient.invalidateQueries({ queryKey: ["students"] });
+              queryClient.invalidateQueries({ queryKey: ["classes"] });
+              queryClient.invalidateQueries({ queryKey: ["classGrades"] });
+              queryClient.invalidateQueries({ queryKey: ["reports"] });
+              queryClient.invalidateQueries({ queryKey: ["financeStudents"] });
+              queryClient.invalidateQueries({ queryKey: ["parents"] });
+              setToastMessage(msg);
                 setTimeout(() => setToastMessage(""), 4000);
                 return { success: false, message: msg };
               }
@@ -302,6 +336,12 @@ export default function StudentsProvider({ children }) {
                 lang === "ar"
                   ? `فشل إضافة الطالب: ${err.message}`
                   : `Failed to add student: ${err.message}`;
+              queryClient.invalidateQueries({ queryKey: ["students"] });
+              queryClient.invalidateQueries({ queryKey: ["classes"] });
+              queryClient.invalidateQueries({ queryKey: ["classGrades"] });
+              queryClient.invalidateQueries({ queryKey: ["reports"] });
+              queryClient.invalidateQueries({ queryKey: ["financeStudents"] });
+              queryClient.invalidateQueries({ queryKey: ["parents"] });
               setToastMessage(msg);
               setTimeout(() => setToastMessage(""), 5000);
               return { success: false, message: msg };
@@ -339,7 +379,13 @@ export default function StudentsProvider({ children }) {
                   lang === "ar"
                     ? "فشل إضافة ولي الأمر في قاعدة البيانات"
                     : "Failed to add parent to database";
-                setToastMessage(msg);
+                queryClient.invalidateQueries({ queryKey: ["students"] });
+              queryClient.invalidateQueries({ queryKey: ["classes"] });
+              queryClient.invalidateQueries({ queryKey: ["classGrades"] });
+              queryClient.invalidateQueries({ queryKey: ["reports"] });
+              queryClient.invalidateQueries({ queryKey: ["financeStudents"] });
+              queryClient.invalidateQueries({ queryKey: ["parents"] });
+              setToastMessage(msg);
                 setTimeout(() => setToastMessage(""), 4000);
                 return { success: false, message: msg };
               }
@@ -350,6 +396,12 @@ export default function StudentsProvider({ children }) {
                 lang === "ar"
                   ? `فشل إضافة ولي الأمر: ${err.message}`
                   : `Failed to add parent: ${err.message}`;
+              queryClient.invalidateQueries({ queryKey: ["students"] });
+              queryClient.invalidateQueries({ queryKey: ["classes"] });
+              queryClient.invalidateQueries({ queryKey: ["classGrades"] });
+              queryClient.invalidateQueries({ queryKey: ["reports"] });
+              queryClient.invalidateQueries({ queryKey: ["financeStudents"] });
+              queryClient.invalidateQueries({ queryKey: ["parents"] });
               setToastMessage(msg);
               setTimeout(() => setToastMessage(""), 5000);
               return { success: false, message: msg };
@@ -445,6 +497,12 @@ export default function StudentsProvider({ children }) {
                   return s;
                 }),
               );
+              queryClient.invalidateQueries({ queryKey: ["students"] });
+              queryClient.invalidateQueries({ queryKey: ["classes"] });
+              queryClient.invalidateQueries({ queryKey: ["classGrades"] });
+              queryClient.invalidateQueries({ queryKey: ["reports"] });
+              queryClient.invalidateQueries({ queryKey: ["financeStudents"] });
+              queryClient.invalidateQueries({ queryKey: ["parents"] });
               setToastMessage(
                 lang === "ar"
                   ? "تم تحديث بيانات الطالب بنجاح!"
@@ -457,6 +515,12 @@ export default function StudentsProvider({ children }) {
                 lang === "ar"
                   ? "فشل تحديث بيانات الطالب"
                   : "Failed to update student details";
+              queryClient.invalidateQueries({ queryKey: ["students"] });
+              queryClient.invalidateQueries({ queryKey: ["classes"] });
+              queryClient.invalidateQueries({ queryKey: ["classGrades"] });
+              queryClient.invalidateQueries({ queryKey: ["reports"] });
+              queryClient.invalidateQueries({ queryKey: ["financeStudents"] });
+              queryClient.invalidateQueries({ queryKey: ["parents"] });
               setToastMessage(msg);
               setTimeout(() => setToastMessage(""), 3000);
               return { success: false, message: msg };
@@ -498,6 +562,12 @@ export default function StudentsProvider({ children }) {
               setGrades((prev) =>
                 prev.filter((g) => g.studentId !== studentId),
               );
+              queryClient.invalidateQueries({ queryKey: ["students"] });
+              queryClient.invalidateQueries({ queryKey: ["classes"] });
+              queryClient.invalidateQueries({ queryKey: ["classGrades"] });
+              queryClient.invalidateQueries({ queryKey: ["reports"] });
+              queryClient.invalidateQueries({ queryKey: ["financeStudents"] });
+              queryClient.invalidateQueries({ queryKey: ["parents"] });
               setToastMessage(
                 lang === "ar"
                   ? "تم حذف الطالب بنجاح!"
@@ -508,6 +578,12 @@ export default function StudentsProvider({ children }) {
             } else {
               const msg =
                 lang === "ar" ? "فشل حذف الطالب" : "Failed to delete student";
+              queryClient.invalidateQueries({ queryKey: ["students"] });
+              queryClient.invalidateQueries({ queryKey: ["classes"] });
+              queryClient.invalidateQueries({ queryKey: ["classGrades"] });
+              queryClient.invalidateQueries({ queryKey: ["reports"] });
+              queryClient.invalidateQueries({ queryKey: ["financeStudents"] });
+              queryClient.invalidateQueries({ queryKey: ["parents"] });
               setToastMessage(msg);
               setTimeout(() => setToastMessage(""), 3000);
               return { success: false, message: msg };
@@ -669,9 +745,15 @@ export default function StudentsProvider({ children }) {
     students,
     setStudents: setRawStudents,
     loading,
+    isError,
+    studentsError,
+    refetchStudents,
     fetchStudents,
     studentsPagination,
     statusCounts,
+    academicYearId,
+    mapStudentsPayload,
+    enrichStudents,
     handleAddStudent,
     handleEditStudent,
     handleDeleteStudent,
@@ -693,10 +775,17 @@ export default function StudentsProvider({ children }) {
   }), [
     handleManualAttendanceNoteChange,
     students,
+    setRawStudents,
     loading,
+    isError,
+    studentsError,
+    refetchStudents,
     fetchStudents,
     studentsPagination,
     statusCounts,
+    academicYearId,
+    mapStudentsPayload,
+    enrichStudents,
     handleAddStudent,
     handleEditStudent,
     handleDeleteStudent,

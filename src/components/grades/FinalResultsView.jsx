@@ -21,6 +21,8 @@ const getRankLabel = (rank) => {
   if (rank === 1) return '🥇 الأول';
   if (rank === 2) return '🥈 الثاني';
   if (rank === 3) return '🥉 الثالث';
+  if (rank === 4) return '🏅 الرابع';
+  if (rank === 5) return '🏅 الخامس';
   return `${rank}`;
 };
 
@@ -32,7 +34,7 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
     triggerConfirm,
   } = useApp();
 
-  const { students } = useStudents();
+  const { students, loading: studentsLoading, studentsError, refetchStudents } = useStudents();
   const { subjects } = useSubjects();
   const { classes } = useClasses();
 
@@ -42,6 +44,31 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
   const [isSending, setIsSending] = useState(false);
   const [selectedStudentIds, setSelectedStudentIds] = useState(() => new Set());
   const [studentSearchQuery, setStudentSearchQuery] = useState('');
+  const [showTopPanel, setShowTopPanel] = useState(false);
+  const [topBranchFilter, setTopBranchFilter] = useState('all');
+  const [topGroups, setTopGroups] = useState([]);
+  const [loadingTop, setLoadingTop] = useState(false);
+
+  const fetchTopStudents = async (branch = topBranchFilter) => {
+    setLoadingTop(true);
+    try {
+      const qs = new URLSearchParams({ scope, passing_pct: String(passingPct) });
+      if (branch === 'boys' || branch === 'girls') qs.set('branch', branch);
+      const res = await api.get(`/api/grades/top-students?${qs.toString()}`);
+      setTopGroups(res?.groups || []);
+    } catch (e) {
+      setToastMessage?.(e?.message || 'تعذر تحميل قائمة الأوائل المعتمدة.');
+    } finally {
+      setLoadingTop(false);
+    }
+  };
+
+  useEffect(() => {
+    if (showTopPanel) {
+      fetchTopStudents(topBranchFilter);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showTopPanel, scope, passingPct, topBranchFilter]);
 
   useEffect(() => {
     setSelectedStudentIds(new Set());
@@ -121,14 +148,17 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
   const subjectConfigs = useMemo(() => targetClassObj?.subjectConfigs || {}, [targetClassObj]);
 
   const basicSubjectNames = useMemo(
-    () => subjectNames.filter((subName) => subjectConfigs[subName]?.subject_type !== 'descriptive'),
+    () => subjectNames.filter((subName) => (subjectConfigs[subName]?.subject_type || 'basic') === 'basic'),
     [subjectNames, subjectConfigs]
   );
 
   const visibleSubjectNames = useMemo(
     () => subjectNames.filter((subName) => {
       const cfg = subjectConfigs[subName];
-      return cfg?.subject_type !== 'descriptive' || cfg?.show_in_grade_sheet !== false;
+      const stType = cfg?.subject_type || 'basic';
+      if (stType === 'basic') return true;
+      if (stType === 'internal') return cfg?.show_in_control === true;
+      return cfg?.show_in_grade_sheet !== false;
     }),
     [subjectNames, subjectConfigs]
   );
@@ -173,18 +203,23 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
           val = getSubjectPeriodGrade(st.id, subName, 'term1', 'yearlyTotal', getStudentDetailedGrades);
         }
 
+        const isInternal = subjectConfigs[subName]?.subject_type === 'internal';
         if (val !== null && val !== undefined && val !== '' && !isNaN(Number(val))) {
           const roundedVal = roundGrade(val);
           subjectScores[subName] = roundedVal;
-          rawTotal += roundedVal;
-          scoredSubjectsCount++;
-          if (isSubComplete) {
-            total += roundedVal;
-          } else {
-            hasIncompleteBasic = true;
+          if (!isInternal) {
+            rawTotal += roundedVal;
+            scoredSubjectsCount++;
+            if (isSubComplete) {
+              total += roundedVal;
+            } else {
+              hasIncompleteBasic = true;
+            }
           }
         } else {
-          hasIncompleteBasic = true;
+          if (!isInternal) {
+            hasIncompleteBasic = true;
+          }
           subjectScores[subName] = '-';
         }
       });
@@ -240,8 +275,13 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
     return [...withRanks].sort((a, b) => compareArabicNames(a.name, b.name));
   }, [classStudents, visibleSubjectNames, basicSubjectNames, subjectConfigs, scope, maxTotal, passingPct, sortByRank, getStudentDetailedGrades, lang]);
 
-  const topThree = useMemo(() => {
-    return computedRows.filter((r) => r.isComplete && r.rank !== null).sort((a, b) => a.rank - b.rank).slice(0, 3);
+  const topFive = useMemo(() => {
+    const eligible = computedRows
+      .filter((r) => r.isComplete && r.rank !== null)
+      .sort((a, b) => (a.rank - b.rank) || compareArabicNames(a.name, b.name));
+    if (eligible.length <= 5) return eligible;
+    const cutoffTotal = eligible[4].total ?? eligible[4].rawTotal;
+    return eligible.filter((r) => (r.total ?? r.rawTotal) >= cutoffTotal);
   }, [computedRows]);
 
   const stats = useMemo(() => {
@@ -460,6 +500,24 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+          <button
+            type="button"
+            onClick={() => setShowTopPanel((v) => !v)}
+            className="lang-btn"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              fontWeight: 800,
+              background: showTopPanel ? '#f59e0b' : '#fffbeb',
+              color: showTopPanel ? '#ffffff' : '#b45309',
+              borderColor: '#f59e0b',
+            }}
+          >
+            <Award size={15} />
+            <span>{lang === 'ar' ? '🏆 كشف الأوائل المعتمد (بنين / بنات)' : 'Official Top 5 (Boys / Girls)'}</span>
+          </button>
+
           {onPrintResults && (
             <button
               type="button"
@@ -502,24 +560,24 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '10px' }}>
         <div className="glass-panel" style={{ padding: '12px 14px', borderRadius: '12px' }}>
           <div style={{ fontSize: '12px', opacity: 0.7 }}>{lang === 'ar' ? 'إجمالي الطلاب' : 'Total Students'}</div>
-          <div style={{ fontSize: '20px', fontWeight: 800 }}>{stats.count}</div>
+          <div style={{ fontSize: '20px', fontWeight: 800 }}>{studentsLoading ? '...' : stats.count}</div>
         </div>
         <div className="glass-panel" style={{ padding: '12px 14px', borderRadius: '12px' }}>
           <div style={{ fontSize: '12px', opacity: 0.7 }}>{lang === 'ar' ? 'الناجحون' : 'Passed'}</div>
-          <div style={{ fontSize: '20px', fontWeight: 800, color: '#059669' }}>{stats.passedCount} ({stats.passRate}%)</div>
+          <div style={{ fontSize: '20px', fontWeight: 800, color: '#059669' }}>{studentsLoading ? '...' : `${stats.passedCount} (${stats.passRate}%)`}</div>
         </div>
         <div className="glass-panel" style={{ padding: '12px 14px', borderRadius: '12px' }}>
           <div style={{ fontSize: '12px', opacity: 0.7 }}>{lang === 'ar' ? 'الراسبون' : 'Failed'}</div>
-          <div style={{ fontSize: '20px', fontWeight: 800, color: '#dc2626' }}>{stats.failedCount}</div>
+          <div style={{ fontSize: '20px', fontWeight: 800, color: '#dc2626' }}>{studentsLoading ? '...' : stats.failedCount}</div>
         </div>
-        {topThree.length > 0 && (
-          <div className="glass-panel" style={{ padding: '12px 14px', borderRadius: '12px', gridColumn: 'span 2' }}>
+        {topFive.length > 0 && (
+          <div className="glass-panel" style={{ padding: '12px 14px', borderRadius: '12px', gridColumn: 'span 2', border: '1px solid rgba(245,158,11,0.35)' }}>
             <div style={{ fontSize: '12px', opacity: 0.75, display: 'flex', alignItems: 'center', gap: '4px', marginBottom: '4px' }}>
               <Award size={14} style={{ color: '#d97706' }} />
-              <span>{lang === 'ar' ? 'أوائل الصف' : 'Top 3 Students'}</span>
+              <span>{lang === 'ar' ? 'أوائل الفصل (الخمسة الأوائل)' : 'Top 5 Students'}</span>
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', fontSize: '13px', fontWeight: 700 }}>
-              {topThree.map((t) => (
+              {topFive.map((t) => (
                 <span key={t.student.id} style={{ padding: '3px 8px', borderRadius: '8px', backgroundColor: 'rgba(245,158,11,0.12)' }}>
                   {getRankLabel(t.rank)}: {t.name} ({t.percentageText}%)
                 </span>
@@ -528,6 +586,113 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
           </div>
         )}
       </div>
+
+      {/* لوحة الأوائل المعتمدة حسب قواعد الفرع والصف والشعب (ملحق رقم 3) */}
+      {showTopPanel && (
+        <div
+          className="glass-panel"
+          style={{
+            padding: '16px',
+            borderRadius: '14px',
+            border: '1.5px solid #f59e0b',
+            background: '#fffdf7',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '12px',
+          }}
+        >
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Award size={18} style={{ color: '#d97706' }} />
+              <strong style={{ fontSize: '15px', color: '#78350f' }}>
+                كشف الخمسة الأوائل المعتمد ({scopeLabel}) — حسب الفرع والصف والشعب
+              </strong>
+            </div>
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+              {[
+                { key: 'all', label: 'جميع الفروع' },
+                { key: 'boys', label: 'فرع البنين' },
+                { key: 'girls', label: 'فرع البنات' },
+              ].map((b) => (
+                <button
+                  key={b.key}
+                  type="button"
+                  onClick={() => setTopBranchFilter(b.key)}
+                  style={{
+                    padding: '5px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid #d97706',
+                    background: topBranchFilter === b.key ? '#d97706' : '#ffffff',
+                    color: topBranchFilter === b.key ? '#ffffff' : '#92400e',
+                    fontWeight: 700,
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {b.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {loadingTop ? (
+            <div style={{ padding: '20px', textAlign: 'center', color: '#92400e', fontWeight: 700 }}>
+              جارٍ احتساب الأوائل...
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '12px' }}>
+              {topGroups.map((g) => (
+                <div
+                  key={g.group_key}
+                  style={{
+                    background: '#ffffff',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: '10px',
+                    padding: '10px 12px',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', gap: '6px', flexWrap: 'wrap' }}>
+                    <strong style={{ fontSize: '13.5px', color: '#062A5A' }}>
+                      {g.branch_label} · {g.grade_ar} {g.selection_mode === 'per_section' && g.sections?.length ? `(${g.sections.join('، ')})` : `(شعب: ${g.sections?.join(' + ')})`}
+                    </strong>
+                    <span style={{ fontSize: '11px', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: g.selection_mode === 'per_grade' ? '#dbeafe' : '#f1f5f9', color: g.selection_mode === 'per_grade' ? '#1e40af' : '#334155' }}>
+                      {g.selection_label}
+                    </span>
+                  </div>
+                  {g.top_students.length === 0 ? (
+                    <div style={{ fontSize: '12px', color: '#64748b', padding: '6px 0' }}>
+                      لا يوجد طلاب مكتملو الدرجات في هذا النطاق ({g.incomplete_count} غير مكتمل).
+                    </div>
+                  ) : (
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+                      <thead>
+                        <tr style={{ background: '#f8fafc', borderBottom: '1px solid #cbd5e1' }}>
+                          <th style={{ padding: '4px', textAlign: 'center' }}>الترتيب</th>
+                          <th style={{ padding: '4px', textAlign: 'right' }}>الطالب</th>
+                          <th style={{ padding: '4px', textAlign: 'center' }}>الشعبة</th>
+                          <th style={{ padding: '4px', textAlign: 'center' }}>المجموع</th>
+                          <th style={{ padding: '4px', textAlign: 'center' }}>النسبة</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {g.top_students.map((st) => (
+                          <tr key={st.student_id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                            <td style={{ padding: '4px', textAlign: 'center', fontWeight: 800 }}>{getRankLabel(st.rank)}</td>
+                            <td style={{ padding: '4px', textAlign: 'right', fontWeight: 700 }}>{st.name_ar}</td>
+                            <td style={{ padding: '4px', textAlign: 'center' }}>{st.section_ar}</td>
+                            <td style={{ padding: '4px', textAlign: 'center', fontWeight: 800, color: '#062A5A' }}>{st.total} / {st.max_total}</td>
+                            <td style={{ padding: '4px', textAlign: 'center', fontWeight: 700, color: '#059669' }}>{st.percentage}%</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* جدول النتائج النهائية */}
       <div className="control-grade-table-container">
@@ -563,7 +728,26 @@ const FinalResultsView = memo(function FinalResultsView({ selectedClass, onPrint
             </tr>
           </thead>
           <tbody>
-            {displayedRows.length === 0 ? (
+            {studentsLoading ? (
+              <tr>
+                <td colSpan={visibleSubjectNames.length + 9} style={{ textAlign: 'center', padding: '24px', opacity: 0.7 }}>
+                  {lang === 'ar' ? 'جاري تحميل بيانات الطلاب والنتائج...' : 'Loading students & results...'}
+                </td>
+              </tr>
+            ) : studentsError ? (
+              <tr>
+                <td colSpan={visibleSubjectNames.length + 9} style={{ textAlign: 'center', padding: '24px' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
+                    <span style={{ color: 'var(--color-error)', fontWeight: 600 }}>
+                      {lang === 'ar' ? 'تعذر تحميل بيانات الطلاب' : 'Failed to load students'}
+                    </span>
+                    <button type="button" className="btn btn-outline btn-sm" onClick={() => refetchStudents()}>
+                      {lang === 'ar' ? 'إعادة المحاولة' : 'Retry'}
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ) : displayedRows.length === 0 ? (
               <tr>
                 <td colSpan={visibleSubjectNames.length + 9} style={{ textAlign: 'center', padding: '24px', opacity: 0.7 }}>
                   {lang === 'ar' ? 'لا يوجد طلاب مطابقون في هذا الصف.' : 'No matching students.'}

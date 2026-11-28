@@ -15,33 +15,28 @@ export class ApiError extends Error {
 }
 
 const activeRequests = new Map();
-const activeControllers = new Map();
 
 function getRequestKey(endpoint, options) {
-  const method = options.method || 'GET';
+  const method = (options.method || 'GET').toUpperCase();
+  const yearId = localStorage.getItem('selected_academic_year_id') || '';
   const bodyStr = options.body ? (typeof options.body === 'string' ? options.body : JSON.stringify(options.body)) : '';
-  return `${method}:${endpoint}:${bodyStr}`;
+  return `${method}:${yearId}:${endpoint}:${bodyStr}`;
 }
 
 async function request(endpoint, options = {}) {
   const method = options.method || 'GET';
   const isGet = method.toUpperCase() === 'GET';
+  const hasCallerSignal = Boolean(options.signal);
   const requestKey = getRequestKey(endpoint, options);
 
-  // 1. Identical Request Deduplication (GET requests only)
-  if (isGet && activeRequests.has(requestKey)) {
+  // 1. Identical Request Deduplication (GET requests without caller-specific signal)
+  if (isGet && !hasCallerSignal && activeRequests.has(requestKey)) {
     return activeRequests.get(requestKey);
   }
 
-  // 2. Abort Obsolete GET Requests
-  let controller;
-  if (isGet) {
-    const basePath = endpoint.split('?')[0];
-    if (activeControllers.has(basePath)) {
-      activeControllers.get(basePath).abort();
-    }
-    controller = new AbortController();
-    activeControllers.set(basePath, controller);
+  // Respect caller-provided AbortSignal (e.g. TanStack Query) without aborting unrelated queries sharing basePath
+  const controller = !hasCallerSignal && isGet ? new AbortController() : null;
+  if (controller) {
     options = { ...options, signal: controller.signal };
   }
 
@@ -76,26 +71,13 @@ async function request(endpoint, options = {}) {
         headers,
       });
     } catch (err) {
-      if (err.name === 'AbortError' || (controller && controller.signal.aborted)) {
-        // Clean up from active maps immediately
+      if (err.name === 'AbortError' || (options.signal && options.signal.aborted)) {
         if (isGet) {
           activeRequests.delete(requestKey);
-          const basePath = endpoint.split('?')[0];
-          if (activeControllers.get(basePath) === controller) {
-            activeControllers.delete(basePath);
-          }
         }
-        throw err; // Propagate AbortError naturally
+        throw err; // Propagate AbortError naturally for TanStack Query / AbortController callers
       }
       throw new ApiError(0, "فشل الاتصال بالخادم. يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً.", null, null);
-    }
-
-    // Clean up active controller for this basePath
-    if (isGet) {
-      const basePath = endpoint.split('?')[0];
-      if (activeControllers.get(basePath) === controller) {
-        activeControllers.delete(basePath);
-      }
     }
 
     // Handle binary/file downloads (Excel templates, export files, PDFs, etc.)

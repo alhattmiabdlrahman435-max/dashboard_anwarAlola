@@ -1,73 +1,78 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useCallback, useContext, useMemo } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { SubjectsContext } from './SubjectsContext';
 import { useAuth } from '../Auth/useAuth';
+import { AcademicYearContext } from '../AcademicYear/AcademicYearContext';
 import { subjectsService } from '../../services/subjects/subjects.service';
+
+function mapSubjects(rawSubjects) {
+  if (!Array.isArray(rawSubjects)) return [];
+  return rawSubjects.map((sub) => ({
+    id: `sub-${sub.id}`,
+    numericId: sub.id,
+    name: sub.name_ar,
+    nameEn: sub.name_en,
+    defaultType: sub.default_type || 'basic',
+    showInGradeSheet: sub.show_in_grade_sheet !== false,
+    showInCertificate: sub.show_in_certificate !== false,
+    showInControl: sub.show_in_control !== false,
+    showInParent: sub.show_in_parent !== false,
+  }));
+}
 
 export default function SubjectsProvider({ children }) {
   const { isAuthenticated } = useAuth();
+  const academicYearId = useContext(AcademicYearContext)?.selectedYearId || localStorage.getItem('selected_academic_year_id') || 'default';
+  const queryClient = useQueryClient();
 
-  const [subjects, setSubjects] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [isStale, setIsStale] = useState(true);
+  const subjectsQueryKey = useMemo(() => ['subjects', academicYearId], [academicYearId]);
 
-  const fetchRequestRef = useRef(0);
+  const { data: rawSubjectsData, isPending, isFetching } = useQuery({
+    queryKey: subjectsQueryKey,
+    queryFn: async ({ signal }) => {
+      const data = await subjectsService.getSubjects({ signal });
+      return data?.success ? mapSubjects(data.subjects) : [];
+    },
+    enabled: Boolean(isAuthenticated),
+  });
 
-  const fetchSubjects = useCallback((...args) => {
-    const force = args.find(a => typeof a === 'boolean') || false;
-    const tokenArg = args.find(a => typeof a === 'string');
-    const activeToken = tokenArg || localStorage.getItem("auth_token");
-    if (!activeToken) return;
+  const subjects = useMemo(() => rawSubjectsData || [], [rawSubjectsData]);
+  const loading = isPending;
 
-    if (!force && !isStale && subjects.length > 0) {
-      return;
-    }
+  const setSubjects = useCallback(
+    (updater) => {
+      queryClient.setQueryData(subjectsQueryKey, (prev = []) =>
+        typeof updater === 'function' ? updater(prev) : updater
+      );
+    },
+    [queryClient, subjectsQueryKey]
+  );
 
-    const reqId = ++fetchRequestRef.current;
-    setLoading(true);
-    subjectsService.getSubjects()
-      .then((data) => {
-        // Guard: ignore response if user has logged out
-        if (!localStorage.getItem('auth_token')) return;
-        if (reqId !== fetchRequestRef.current) return;
-        if (data.success) {
-          const mapped = data.subjects.map((sub) => ({
-            id: `sub-${sub.id}`,
-            numericId: sub.id,
-            name: sub.name_ar,
-            nameEn: sub.name_en,
-            defaultType: sub.default_type || 'basic',
-            showInGradeSheet: sub.show_in_grade_sheet !== false,
-            showInCertificate: sub.show_in_certificate !== false,
-          }));
-          setSubjects(mapped);
-          setIsStale(false);
-        }
-      })
-      .catch((err) => {
-        if (reqId === fetchRequestRef.current) {
-          console.error("Error fetching subjects:", err);
-        }
-      })
-      .finally(() => {
-        if (reqId === fetchRequestRef.current) {
-          setLoading(false);
-        }
+  const fetchSubjects = useCallback(
+    (arg) => {
+      const isForce =
+        arg === true ||
+        (typeof arg === 'object' && arg !== null && arg.force === true);
+      if (isForce) {
+        return queryClient.invalidateQueries({ queryKey: ['subjects'] });
+      }
+      return queryClient.ensureQueryData({
+        queryKey: subjectsQueryKey,
+        queryFn: async ({ signal }) => {
+          const data = await subjectsService.getSubjects({ signal });
+          return data?.success ? mapSubjects(data.subjects) : [];
+        },
       });
-  }, [isStale, subjects.length]);
-
-  useEffect(() => {
-    if (!isAuthenticated) {
-      setSubjects([]);
-      setIsStale(true);
-    }
-  }, [isAuthenticated]);
+    },
+    [queryClient, subjectsQueryKey]
+  );
 
   const subjectsContextValue = useMemo(() => ({
     subjects,
     setSubjects,
     loading,
     fetchSubjects,
-  }), [subjects, loading, fetchSubjects]);
+  }), [subjects, setSubjects, loading, fetchSubjects]);
 
   return (
     <SubjectsContext.Provider value={subjectsContextValue}>

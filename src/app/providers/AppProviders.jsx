@@ -1,3 +1,5 @@
+import { QueryClientProvider } from '@tanstack/react-query';
+import { queryClient } from '../../lib/queryClient';
 import { AuthProvider } from '../../contexts/Auth/AuthProvider';
 import { AcademicYearProvider } from '../../contexts/AcademicYear/AcademicYearContext';
 import { AppProvider } from '../../context/AppContext';
@@ -14,7 +16,8 @@ import ClassesProvider from '../../contexts/Classes/ClassesProvider';
 
 export default function AppProviders({ children }) {
   return (
-    <AuthProvider>
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
       <AcademicYearProvider>
         <AppProvider>
         <SubjectsProvider>
@@ -41,5 +44,6 @@ export default function AppProviders({ children }) {
       </AppProvider>
       </AcademicYearProvider>
     </AuthProvider>
+    </QueryClientProvider>
   );
 }

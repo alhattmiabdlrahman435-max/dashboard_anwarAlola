@@ -1,8 +1,8 @@
 import { api } from '../api';
 
 export const teachersService = {
-  getTeachers: (queryString = '') => {
-    return api.get(`/api/teachers${queryString}`);
+  getTeachers: (queryString = '', options = {}) => {
+    return api.get(`/api/teachers${queryString}`, options);
   },
   
   createTeacher: (payload) => {

@@ -771,20 +771,21 @@ export default function StudentResultsBatchModal({
       }
     });
 
-    const isSubjectDescriptive = (subName) => {
+    const getSubjectType = (subName) => {
       const cfg = subjectConfigs[subName];
-      if (cfg?.subject_type) {
-        if (cfg.is_custom_type) return cfg.subject_type === 'descriptive';
-        if (cfg.subject_type === 'descriptive') return true;
-      }
-      return subjectDefaultTypeMap[subName] === 'descriptive';
+      if (cfg?.subject_type) return cfg.subject_type;
+      return subjectDefaultTypeMap[subName] || 'basic';
     };
+    const isSubjectDescriptive = (subName) => getSubjectType(subName) === 'descriptive';
 
-    const basicSubjectNames = classSubjectNames.filter((subName) => !isSubjectDescriptive(subName));
+    const basicSubjectNames = classSubjectNames.filter((subName) => getSubjectType(subName) === 'basic');
     const visibleSubjectNames = classSubjectNames.filter((subName) => {
       const cfg = subjectConfigs[subName];
-      const isDesc = isSubjectDescriptive(subName);
-      if (!isDesc) return true;
+      const stType = getSubjectType(subName);
+      if (stType === 'basic') return true;
+      if (stType === 'internal') {
+        return isMonthly ? cfg?.show_in_grade_sheet === true : cfg?.show_in_certificate === true;
+      }
       return isMonthly ? cfg?.show_in_grade_sheet !== false : cfg?.show_in_certificate !== false;
     });
     const maxPerSubj = isMonthly ? 100 : dist.termMax;
@@ -818,18 +819,23 @@ export default function StudentResultsBatchModal({
           };
         }
 
+        const subType = getSubjectType(subName);
+        const isInternal = subType === 'internal';
+
         if (isMonthly) {
           const mData = sData?.[mode] || {};
           const recordedFlag = sData?.[`${mode}_recorded`];
           const sumVal = calculateMonthTotal(mData);
           const recorded = recordedFlag !== undefined ? Boolean(recordedFlag) : sumVal > 0;
-          if (!recorded) {
+          if (!isInternal && !recorded) {
             missingSubjects.push(subName);
             hasIncompleteBasic = true;
           }
           const cw = calculateMonthCoursework(mData);
           const pct = roundOneDecimal(Math.min(100, (sumVal / 100) * 100));
-          total += sumVal;
+          if (!isInternal) {
+            total += sumVal;
+          }
           return {
             subject: subName,
             subjectEn,
@@ -857,7 +863,7 @@ export default function StudentResultsBatchModal({
           ? Boolean(sData.final_recorded)
           : (sData.finalExam !== null && sData.finalExam !== undefined && Number(sData.finalExam) > 0);
         const recorded = hasFinal;
-        if (!recorded) {
+        if (!isInternal && !recorded) {
           missingSubjects.push(subName);
           hasIncompleteBasic = true;
         }
@@ -869,7 +875,7 @@ export default function StudentResultsBatchModal({
         const fe = hasFinal && sData.finalExam !== null && sData.finalExam !== undefined ? roundGrade(sData.finalExam) : 0;
         const subTotal = roundGrade(cw + fe);
         const pct = maxPerSubj > 0 ? roundOneDecimal(Math.min(100, (subTotal / maxPerSubj) * 100)) : 0;
-        if (recorded || hasAnyMonthly) {
+        if (!isInternal && (recorded || hasAnyMonthly)) {
           total += subTotal;
         }
         return {
@@ -1054,6 +1060,24 @@ export default function StudentResultsBatchModal({
   }, [readyRecords, studentSearchQuery]);
 
   // Send result of a single student directly to their parent
+  const [studentReceipts, setStudentReceipts] = useState({});
+
+  const fetchStudentReceipts = useCallback(async () => {
+    if (!isOpen || !targetClassId) return;
+    try {
+      const res = await api.get(`/api/notifications/student-receipts?class_id=${Number(targetClassId)}`);
+      if (res?.success && res?.receipts) {
+        setStudentReceipts(res.receipts);
+      }
+    } catch {
+      // ignore non-critical receipt fetch error
+    }
+  }, [isOpen, targetClassId]);
+
+  useEffect(() => {
+    fetchStudentReceipts();
+  }, [fetchStudentReceipts]);
+
   const handleSendSingleStudent = async (record) => {
     if (!record || !targetClassId) return;
     const confirmMsg = `هل تريد بالتأكيد إرسال ${noticeTitle} للطالب "${record.name}" فقط إلى ولي أمره؟`;
@@ -1074,8 +1098,12 @@ export default function StudentResultsBatchModal({
         suspend_incomplete: false,
         dry_run: false,
       });
-      setLastSendSummary(res);
-      setShowSendPanel(true);
+      setLastSendSummary({
+        ...res,
+        _singleStudentId: record.numericStudentId,
+        _singleStudentName: record.name,
+      });
+      fetchStudentReceipts();
       setToastMessage?.(res?.message || `تم إرسال النتيجة للطالب ${record.name} بنجاح.`);
     } catch (err) {
       setToastMessage?.(err?.message || 'تعذر إرسال النتيجة للطالب.');
@@ -1104,6 +1132,7 @@ export default function StudentResultsBatchModal({
         dry_run: false,
       });
       setLastSendSummary(res);
+      fetchStudentReceipts();
       setToastMessage?.(res?.message || 'تم تنفيذ الإرسال بنجاح.');
     } catch (err) {
       setToastMessage?.(err?.message || 'تعذر إرسال النتائج لأولياء الأمور.');
@@ -1623,15 +1652,43 @@ export default function StudentResultsBatchModal({
                               </span>
                             )}
                           </span>
-                          {isExcluded ? (
-                            <span style={{ color: '#b91c1c', fontSize: '11px', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                              <UserX size={12} /> مستبعد
-                            </span>
-                          ) : (
-                            <span style={{ color: '#047857', fontSize: '11px', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                              <CheckCircle2 size={12} /> محدد {rec.percentage !== null ? `(${rec.percentageText}%)` : ''}
-                            </span>
-                          )}
+                          {(() => {
+                            const recStatus = studentReceipts?.[rec.numericStudentId]?.receipt_status;
+                            const badge = recStatus ? (
+                              <span
+                                title={
+                                  recStatus === 'read'
+                                    ? 'قرأه ولي الأمر'
+                                    : recStatus === 'delivered'
+                                      ? 'وصل إلى جهاز ولي الأمر'
+                                      : 'تم الإرسال للنظام'
+                                }
+                                style={{
+                                  fontSize: '10.5px',
+                                  fontWeight: 900,
+                                  color: recStatus === 'read' ? '#2563eb' : recStatus === 'delivered' ? '#64748b' : '#94a3b8',
+                                  background: recStatus === 'read' ? 'rgba(37,99,235,0.08)' : 'rgba(100,116,139,0.08)',
+                                  padding: '1px 5px',
+                                  borderRadius: '4px',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {recStatus === 'sent' ? '✓ أُرسل' : recStatus === 'delivered' ? '✓✓ وصل' : '✓✓ قُرئ'}
+                              </span>
+                            ) : null;
+
+                            return isExcluded ? (
+                              <span style={{ color: '#b91c1c', fontSize: '11px', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                {badge}
+                                <UserX size={12} /> مستبعد
+                              </span>
+                            ) : (
+                              <span style={{ color: '#047857', fontSize: '11px', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                {badge}
+                                <CheckCircle2 size={12} /> محدد {rec.percentage !== null ? `(${rec.percentageText}%)` : ''}
+                              </span>
+                            );
+                          })()}
                         </label>
                       );
                     })}
@@ -1784,6 +1841,31 @@ export default function StudentResultsBatchModal({
 
                 {currentRecord && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    {(() => {
+                      const recStatus = studentReceipts?.[currentRecord.numericStudentId]?.receipt_status;
+                      if (!recStatus) return null;
+                      return (
+                        <span
+                          title={
+                            recStatus === 'read'
+                              ? 'قرأه ولي الأمر'
+                              : recStatus === 'delivered'
+                                ? 'وصل إلى جهاز ولي الأمر'
+                                : 'تم الإرسال للنظام'
+                          }
+                          style={{
+                            padding: '3px 10px',
+                            borderRadius: '999px',
+                            background: recStatus === 'read' ? 'rgba(37,99,235,0.1)' : 'rgba(100,116,139,0.12)',
+                            color: recStatus === 'read' ? '#2563eb' : recStatus === 'delivered' ? '#475569' : '#64748b',
+                            fontSize: '12px',
+                            fontWeight: 800,
+                          }}
+                        >
+                          {recStatus === 'sent' ? '✓ أُرسل' : recStatus === 'delivered' ? '✓✓ وصل' : '✓✓ قُرئ'}
+                        </span>
+                      );
+                    })()}
                     {currentRecord.isComplete ? (
                       <span style={{ padding: '3px 10px', borderRadius: '999px', background: '#dcfce7', color: '#166534', fontSize: '12px', fontWeight: 800 }}>
                         ✓ مكتمل الرصد
@@ -1799,6 +1881,68 @@ export default function StudentResultsBatchModal({
                   </div>
                 )}
               </div>
+
+              {/* Single-student send result banner (stays in single-student preview) */}
+              {lastSendSummary && lastSendSummary._singleStudentId === currentRecord?.numericStudentId && (() => {
+                const saved = lastSendSummary.db_saved_count ?? lastSendSummary.details?.processed ?? 0;
+                const fcmAccepted = lastSendSummary.fcm_accepted_count ?? lastSendSummary.details?.fcm_accepted ?? 0;
+                const noToken = lastSendSummary.no_token_count ?? lastSendSummary.details?.no_token ?? 0;
+                return (
+                  <div
+                    style={{
+                      background: '#ecfdf5',
+                      border: '1px solid #6ee7b7',
+                      color: '#065f46',
+                      borderRadius: '10px',
+                      padding: '10px 14px',
+                      marginBottom: '12px',
+                      fontSize: '13px',
+                      fontWeight: 700,
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                    }}
+                  >
+                    <div>
+                      <div style={{ marginBottom: '4px' }}>
+                        ✅ {lastSendSummary.message}
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', fontSize: '11.5px' }}>
+                        <span style={{ background: '#ffffff', padding: '2px 8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
+                          الطالب: <strong>{lastSendSummary._singleStudentName}</strong>
+                        </span>
+                        <span style={{ background: '#ffffff', padding: '2px 8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
+                          المعالجة بالنظام: <strong>{saved}</strong>
+                        </span>
+                        <span style={{ background: '#dcfce7', color: '#166534', padding: '2px 8px', borderRadius: '6px', border: '1px solid #86efac' }}>
+                          قبول FCM: <strong>{fcmAccepted}</strong>
+                        </span>
+                        <span style={{ background: '#fef3c7', color: '#92400e', padding: '2px 8px', borderRadius: '6px', border: '1px solid #fde68a' }}>
+                          بدون توكن هاتف: <strong>{noToken}</strong>
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setLastSendSummary(null)}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        color: '#065f46',
+                        cursor: 'pointer',
+                        fontWeight: 900,
+                        fontSize: '15px',
+                        padding: '2px 6px',
+                      }}
+                      title="إغلاق التنبيه"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                );
+              })()}
 
               {/* Notice Sheet Preview Card (Matching Reference PDF Design) */}
               {!currentRecord ? (

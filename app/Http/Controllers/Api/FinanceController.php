@@ -128,14 +128,14 @@ class FinanceController extends Controller implements HasMiddleware
                     'message' => 'غير مصرح لك باستعراض الحساب المالي لطالب غير مرتبط بحسابك.',
                 ], 403);
             }
-        }
-
-        $scopedClassIds = PermissionService::getScopedClassIds($user, 'finance');
-        if ($scopedClassIds !== null && !in_array($student->class_id, $scopedClassIds)) {
-            return response()->json([
-                'success' => false,
-                'message' => 'غير مصرح لك باستعراض الحساب المالي لطالب خارج فصولك المحددة.',
-            ], 403);
+        } else {
+            $scopedClassIds = PermissionService::getScopedClassIds($user, 'finance');
+            if ($scopedClassIds !== null && !in_array($student->class_id, $scopedClassIds)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'غير مصرح لك باستعراض الحساب المالي لطالب خارج فصولك المحددة.',
+                ], 403);
+            }
         }
 
         $yearId = AcademicYearService::resolveId($request);

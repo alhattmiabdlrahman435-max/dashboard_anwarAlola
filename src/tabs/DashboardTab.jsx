@@ -31,7 +31,7 @@ import './DashboardTab.css';
 
 export default function DashboardTab() {
   const { lang } = useApp();
-  const { dashboardStats, fetchDashboardStats } = useReports();
+  const { dashboardStats, statsLoading, fetchDashboardStats } = useReports();
   const { currentUser } = useAuth();
   const navigate = useNavigate();
   const [refreshing, setRefreshing] = useState(false);
@@ -77,7 +77,7 @@ export default function DashboardTab() {
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      await fetchDashboardStats();
+      await fetchDashboardStats({ force: true });
     } finally {
       setTimeout(() => setRefreshing(false), 500);
     }
@@ -87,7 +87,10 @@ export default function DashboardTab() {
     fetchDashboardStats();
   }, [fetchDashboardStats]);
 
-  // Aggregated KPIs
+  // Prevent Flash-of-Zero: only read numeric KPIs once actual server stats arrive
+  const isStatsPending = dashboardStats === null || (statsLoading && dashboardStats === undefined);
+
+  // Aggregated KPIs (only resolved when data is loaded)
   const totalStudents = dashboardStats?.total_students ?? 0;
   const activeTeachers = dashboardStats?.total_teachers ?? 0;
   const totalClasses = dashboardStats?.total_classes ?? 0;
@@ -98,7 +101,7 @@ export default function DashboardTab() {
 
   const attendanceRate = totalStudents > 0
     ? Math.min(100, Math.round((presentCount / totalStudents) * 100))
-    : 100;
+    : 0;
 
   const pendingAbsences = dashboardStats?.pending_absences ?? 0;
 
@@ -211,12 +214,12 @@ export default function DashboardTab() {
             <span className="db-kpi-tag">{text('القيد الإجمالي', 'Total Roster')}</span>
           </div>
           <div className="db-kpi-card-body">
-            <span className="db-kpi-value">{totalStudents.toLocaleString()}</span>
+            <span className="db-kpi-value">{isStatsPending ? '—' : totalStudents.toLocaleString()}</span>
             <span className="db-kpi-label">{text('إجمالي الطلاب المقيدين', 'Enrolled Students')}</span>
           </div>
           <div className="db-kpi-card-foot">
             <span>{text('الشعب الدراسية النشطة:', 'Active Classes:')}</span>
-            <strong className="db-kpi-submetric">{totalClasses} {text('شعبة', 'classes')}</strong>
+            <strong className="db-kpi-submetric">{isStatsPending ? '…' : totalClasses} {text('شعبة', 'classes')}</strong>
           </div>
         </div>
 
@@ -229,7 +232,7 @@ export default function DashboardTab() {
             <span className="db-kpi-tag">{text('الهيئة التعليمية', 'Faculty')}</span>
           </div>
           <div className="db-kpi-card-body">
-            <span className="db-kpi-value">{activeTeachers.toLocaleString()}</span>
+            <span className="db-kpi-value">{isStatsPending ? '—' : activeTeachers.toLocaleString()}</span>
             <span className="db-kpi-label">{text('أعضاء هيئة التدريس', 'Active Teachers')}</span>
           </div>
           <div className="db-kpi-card-foot">
@@ -247,12 +250,12 @@ export default function DashboardTab() {
             <span className="db-kpi-tag" style={{ color: '#16a34a' }}>{text('حضور اليوم', 'Today')}</span>
           </div>
           <div className="db-kpi-card-body">
-            <span className="db-kpi-value">{attendanceRate}%</span>
+            <span className="db-kpi-value">{isStatsPending ? '—' : `${attendanceRate}%`}</span>
             <span className="db-kpi-label">{text('نسبة الحضور الميداني', 'Attendance Rate')}</span>
           </div>
           <div className="db-kpi-card-foot">
-            <span>{text('الحاضرون:', 'Present:')} <strong className="db-kpi-submetric" style={{ color: '#16a34a' }}>{presentCount}</strong></span>
-            <span>{text('الغياب:', 'Absent:')} <strong className="db-kpi-submetric" style={{ color: '#dc2626' }}>{absentCount}</strong></span>
+            <span>{text('الحاضرون:', 'Present:')} <strong className="db-kpi-submetric" style={{ color: '#16a34a' }}>{isStatsPending ? '…' : presentCount}</strong></span>
+            <span>{text('الغياب:', 'Absent:')} <strong className="db-kpi-submetric" style={{ color: '#dc2626' }}>{isStatsPending ? '…' : absentCount}</strong></span>
           </div>
         </div>
 
@@ -265,12 +268,12 @@ export default function DashboardTab() {
             <span className="db-kpi-tag">{text('المحصلة المالية', 'Collection')}</span>
           </div>
           <div className="db-kpi-card-body">
-            <span className="db-kpi-value">{collectionRate}%</span>
+            <span className="db-kpi-value">{isStatsPending ? '—' : `${collectionRate}%`}</span>
             <span className="db-kpi-label">{text('نسبة تحصيل الرسوم', 'Fees Collection')}</span>
           </div>
           <div className="db-kpi-card-foot">
             <span>{text('الطلاب المسددين:', 'Paid Students:')}</span>
-            <strong className="db-kpi-submetric">{paidStudentsCount} / {totalStudents}</strong>
+            <strong className="db-kpi-submetric">{isStatsPending ? '…' : `${paidStudentsCount} / ${totalStudents}`}</strong>
           </div>
         </div>
       </section>
@@ -362,7 +365,7 @@ export default function DashboardTab() {
                   />
                 </svg>
                 <div className="db-radial-center">
-                  <span className="db-radial-number">{attendanceRate}%</span>
+                  <span className="db-radial-number">{isStatsPending ? '—' : `${attendanceRate}%`}</span>
                   <span className="db-radial-sub">{text('نسبة الحضور', 'Rate')}</span>
                 </div>
               </div>
@@ -374,7 +377,7 @@ export default function DashboardTab() {
                     <span className="db-chip-dot" />
                     <span>{text('الطلاب الحاضرون في الفصول', 'Present Students')}</span>
                   </div>
-                  <strong className="db-chip-val">{presentCount} {text('طالب', 'students')}</strong>
+                  <strong className="db-chip-val">{isStatsPending ? '—' : presentCount} {text('طالب', 'students')}</strong>
                 </div>
 
                 <div className="db-attendance-chip-item" style={{ '--chip-color': '#dc2626' }}>
@@ -382,7 +385,7 @@ export default function DashboardTab() {
                     <span className="db-chip-dot" />
                     <span>{text('الطلاب الغائبون المسجلون', 'Absent Students')}</span>
                   </div>
-                  <strong className="db-chip-val">{absentCount} {text('طالب', 'students')}</strong>
+                  <strong className="db-chip-val">{isStatsPending ? '—' : absentCount} {text('طالب', 'students')}</strong>
                 </div>
 
                 <div className="db-attendance-chip-item" style={{ '--chip-color': '#d97706' }}>
@@ -390,7 +393,7 @@ export default function DashboardTab() {
                     <span className="db-chip-dot" />
                     <span>{text('حالات التأخر الصباحي', 'Late Arrivals')}</span>
                   </div>
-                  <strong className="db-chip-val">{lateCount} {text('طالب', 'students')}</strong>
+                  <strong className="db-chip-val">{isStatsPending ? '—' : lateCount} {text('طالب', 'students')}</strong>
                 </div>
               </div>
             </div>

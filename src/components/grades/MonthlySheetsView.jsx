@@ -8,9 +8,19 @@ import { useClasses } from '../../contexts/Classes/useClasses';
 import { useAuth } from '../../contexts/Auth/useAuth';
 import { calculateMonthTotal, calculateMonthCoursework, compareArabicNames, toWesternDigits } from '../../utils/gradesHelper';
 import GradeInput from './GradeInput';
+import { getCompatibleLeftFields, formatFillLeftMessage } from '../../utils/gradeFillHelpers';
 import { printTeacherSheets, normalizeOptions } from '../../utils/teacherSheetPrint';
 import TeacherSheetOptionsModal from './TeacherSheetOptionsModal';
+import CopyPrevMonthModal from './CopyPrevMonthModal';
 import { api } from '../../services/api';
+import {
+  COMPONENT_FIELDS,
+  getFieldMeta,
+  readGradeClipboard,
+  writeGradeClipboard,
+  subscribeGradeClipboard,
+  checkClipboardCompatibility,
+} from '../../utils/gradeClipboard';
 
 const MonthlySheetsView = memo(function MonthlySheetsView({
   selectedClass,
@@ -26,13 +36,17 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
     selectedGradeTerm,
     getStudentDetailedGrades,
     handleDetailedGradeChange: handleDetailedGradeChangeContext,
+    bulkSaveGrades,
+    stageGradesLocal,
+    commitPendingGrades,
+    pendingGradeUpdates,
     canAction,
     fetchClassGrades,
     triggerConfirm,
     setToastMessage,
   } = useApp();
 
-  const { students } = useStudents();
+  const { students, loading: studentsLoading, isError: studentsError, refetchStudents } = useStudents();
   const { subjects } = useSubjects();
   const { classes } = useClasses();
   const { currentUser } = useAuth();
@@ -127,7 +141,7 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
         try {
           const res = await api.post(url, { class_id: Number(targetClassId), term: selectedGradeTerm, month: selectedMonth, ...body });
           setToastMessage?.(res?.message || res?.data?.message || 'تمت العملية بنجاح.');
-          await fetchClassGrades?.(targetClassId);
+          await fetchClassGrades?.(targetClassId, true);
         } catch (e) {
           setToastMessage?.(e?.message || e?.response?.data?.message || 'فشلت العملية.');
         } finally {
@@ -147,6 +161,11 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
     const target = otherSubjects.find((x) => (x.name || x.name_ar) === otherSubject);
     if (!target) {
       setToastMessage?.('اختر المادة المراد النقل/النسخ إليها أولاً.');
+      return;
+    }
+    const targetIsDesc = (targetClassObj?.subjectConfigs?.[otherSubject]?.subject_type || target.default_type) === 'descriptive';
+    if (Boolean(isDescriptive) !== Boolean(targetIsDesc)) {
+      setToastMessage?.('⚠️ لا يمكن النسخ بين مادة رقمية ومادة تقديرية غير متوافقة.');
       return;
     }
     const targetId = Number(target.numericId || String(target.id).replace(/\D/g, ''));
@@ -185,38 +204,210 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
     });
   };
 
-  const handleCopyPrevMonth = () => {
-    if (!targetClassId || !subjectId) {
-      setToastMessage?.('تعذر تحديد الصف أو المادة.');
+  const [showCopyPrevMonthModal, setShowCopyPrevMonthModal] = useState(false);
+  const [clipboard, setClipboard] = useState(() => readGradeClipboard());
+
+  useEffect(() => subscribeGradeClipboard(setClipboard), []);
+
+  const academicYearId = localStorage.getItem('selected_academic_year_id') || 'default';
+
+  const handleCopyRow = (st) => {
+    const sData = getStudentDetailedGrades(st.id, subjectName, selectedGradeTerm) || {};
+    if (isDescriptive) {
+      writeGradeClipboard({
+        mode: 'row',
+        academicYearId,
+        isDescriptive: true,
+        source: {
+          classId: targetClassId,
+          className: selectedClass,
+          subjectId,
+          subjectName,
+          term: selectedGradeTerm,
+          monthKey: 'descriptiveGrade',
+          studentId: st.id,
+          studentName: st.name || st.name_ar,
+        },
+        components: { descriptiveGrade: sData.descriptiveGrade ?? '' },
+      });
+    } else {
+      const mData = sData?.[selectedMonth] || {};
+      writeGradeClipboard({
+        mode: 'row',
+        academicYearId,
+        isDescriptive: false,
+        source: {
+          classId: targetClassId,
+          className: selectedClass,
+          subjectId,
+          subjectName,
+          term: selectedGradeTerm,
+          monthKey: selectedMonth,
+          studentId: st.id,
+          studentName: st.name || st.name_ar,
+        },
+        components: {
+          homework: mData.homework ?? null,
+          attendance: mData.attendance ?? null,
+          behavior: mData.behavior ?? null,
+          oral: mData.oral ?? null,
+          written: mData.written ?? null,
+        },
+      });
+    }
+    setToastMessage?.(`📋 تم نسخ درجات الطالب (${st.name || st.name_ar}) في مادة (${subjectName}).`);
+  };
+
+  const handlePasteRow = (targetStudent) => {
+    if (!clipboard || clipboard.mode !== 'row') return;
+    const compat = checkClipboardCompatibility(clipboard, { academicYearId, isDescriptive });
+    if (!compat.compatible) {
+      setToastMessage?.(`⚠️ ${compat.reason}`);
       return;
     }
-    const prevMonthKey = selectedMonth === 'm3' ? 'm2' : 'm1';
-    const prevMonthLabel = prevMonthKey === 'm2' ? 'الشهر الثاني' : 'الشهر الأول';
+    const targetData = getStudentDetailedGrades(targetStudent.id, subjectName, selectedGradeTerm) || {};
+    const targetMonth = targetData?.[selectedMonth] || {};
+    const existingCount = isDescriptive
+      ? (targetData.descriptiveGrade ? 1 : 0)
+      : COMPONENT_FIELDS.filter((f) => targetMonth[f.key] !== null && targetMonth[f.key] !== undefined && Number(targetMonth[f.key]) > 0).length;
 
-    triggerConfirm({
-      title: 'نسخ درجات الشهر السابق',
-      message: `هل تريد نسخ درجات (${prevMonthLabel}) لمادة (${subjectName}) إلى (${monthLabel}) لنفس الصف؟\nالدرجات المرصودة مسبقاً في (${monthLabel}) لن يتم الكتابة فوقها.`,
-      type: 'info',
-      onConfirm: async () => {
-        setBusy(true);
-        try {
-          const res = await api.post('/api/grades/copy-month', {
-            class_id: Number(targetClassId),
-            term: selectedGradeTerm,
-            from_month: prevMonthKey,
-            to_month: selectedMonth,
-            subject_id: subjectId,
-            overwrite: false,
-          });
-          setToastMessage?.(res?.message || 'تم نسخ درجات الشهر السابق بنجاح.');
-          await fetchClassGrades?.(targetClassId);
-        } catch (e) {
-          setToastMessage?.(e?.message || e?.response?.data?.message || 'فشلت عملية نسخ درجات الشهر السابق.');
-        } finally {
-          setBusy(false);
-        }
-      },
+    const executePaste = () => {
+      const updates = [];
+      if (isDescriptive) {
+        updates.push({
+          studentId: targetStudent.id,
+          subject: subjectName,
+          term: selectedGradeTerm,
+          monthKey: 'descriptiveGrade',
+          field: 'descriptiveGrade',
+          value: clipboard.components?.descriptiveGrade ?? '',
+        });
+      } else {
+        COMPONENT_FIELDS.forEach((f) => {
+          const val = clipboard.components?.[f.key];
+          if (val !== null && val !== undefined) {
+            updates.push({
+              studentId: targetStudent.id,
+              subject: subjectName,
+              term: selectedGradeTerm,
+              monthKey: selectedMonth,
+              field: f.key,
+              value: Math.min(f.max, Math.max(0, Number(val))),
+            });
+          }
+        });
+      }
+      if (updates.length > 0) {
+        bulkSaveGrades?.(updates, students, subjects);
+        setToastMessage?.(`📥 تم لصق درجات (${clipboard.source.studentName}) إلى (${targetStudent.name || targetStudent.name_ar}) في (${subjectName}).`);
+      }
+    };
+
+    if (existingCount > 0) {
+      triggerConfirm?.({
+        title: 'تأكيد لصق درجات الصف',
+        message: `سيتم لصق درجات الطالب (${clipboard.source.studentName}) من مادة (${clipboard.source.subjectName}) إلى الطالب (${targetStudent.name || targetStudent.name_ar}) في مادة (${subjectName}).\nيوجد (${existingCount}) حقول مرصودة مسبقاً سيتم استبدالها. هل تريد المتابعة؟`,
+        type: 'warning',
+        onConfirm: executePaste,
+      });
+    } else {
+      executePaste();
+    }
+  };
+
+  const handleCopyColumn = (fieldKey) => {
+    const meta = getFieldMeta(fieldKey);
+    const entries = classStudents.map((st) => {
+      const sData = getStudentDetailedGrades(st.id, subjectName, selectedGradeTerm) || {};
+      const mData = sData?.[selectedMonth] || {};
+      const raw = mData[fieldKey];
+      return {
+        studentId: st.id,
+        studentName: st.name || st.name_ar,
+        value: raw === undefined ? null : raw,
+      };
     });
+    writeGradeClipboard({
+      mode: 'column',
+      academicYearId,
+      isDescriptive: false,
+      source: {
+        classId: targetClassId,
+        className: selectedClass,
+        subjectId,
+        subjectName,
+        term: selectedGradeTerm,
+        monthKey: selectedMonth,
+        field: fieldKey,
+        fieldLabel: meta.label,
+        maxVal: meta.max,
+      },
+      entries,
+    });
+    setToastMessage?.(`📋 تم نسخ عمود (${meta.label}) لمادة (${subjectName}) (${entries.length} طالب).`);
+  };
+
+  const handlePasteColumn = (targetFieldKey) => {
+    if (!clipboard || clipboard.mode !== 'column') return;
+    const meta = getFieldMeta(targetFieldKey);
+    const compat = checkClipboardCompatibility(clipboard, {
+      academicYearId,
+      isDescriptive,
+      field: targetFieldKey,
+      fieldLabel: meta.label,
+      maxVal: meta.max,
+    });
+    if (!compat.compatible) {
+      setToastMessage?.(`⚠️ ${compat.reason}`);
+      return;
+    }
+
+    const entryByStudentId = new Map((clipboard.entries || []).map((e) => [Number(e.studentId), e]));
+    const updates = [];
+    let existingCount = 0;
+
+    classStudents.forEach((st) => {
+      const entry = entryByStudentId.get(Number(st.id));
+      if (!entry || entry.value === null || entry.value === undefined) return;
+      const curData = getStudentDetailedGrades(st.id, subjectName, selectedGradeTerm) || {};
+      const curVal = curData?.[selectedMonth]?.[targetFieldKey];
+      if (curVal !== null && curVal !== undefined && Number(curVal) > 0) {
+        existingCount++;
+      }
+      updates.push({
+        studentId: st.id,
+        subject: subjectName,
+        term: selectedGradeTerm,
+        monthKey: selectedMonth,
+        field: targetFieldKey,
+        value: Number(entry.value),
+      });
+    });
+
+    if (updates.length === 0) {
+      setToastMessage?.('⚠️ لا يوجد طلاب مطابقون في هذا الكشف للصق درجاتهم.');
+      return;
+    }
+
+    const executePaste = () => {
+      bulkSaveGrades?.(updates, students, subjects);
+      setToastMessage?.(`📥 تم لصق عمود (${clipboard.source.fieldLabel}) في عمود (${meta.label}) لعدد (${updates.length}) طالب في (${subjectName}).`);
+    };
+
+    if (existingCount > 0) {
+      triggerConfirm?.({
+        title: 'تأكيد لصق عمود الدرجات',
+        message: `سيتم لصق عمود (${clipboard.source.fieldLabel}) من (${clipboard.source.subjectName}) إلى عمود (${meta.label}) في (${subjectName}) لعدد (${updates.length}) طالب.\nتنبيه: يوجد (${existingCount}) درجة مرصودة مسبقاً سيتم استبدالها. هل تريد المتابعة؟`,
+        type: 'warning',
+        onConfirm: executePaste,
+      });
+    } else {
+      executePaste();
+    }
+  };
+
+  const handleCopyPrevMonth = () => {
+    setShowCopyPrevMonthModal(true);
   };
 
   const [printScope, setPrintScope] = useState('subject');
@@ -345,11 +536,40 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
     );
   };
 
+  const [activeRowId, setActiveRowId] = useState(null);
+
   const handleFillDown = (startIndex, field, val) => {
+    const updates = [];
     for (let i = startIndex + 1; i < classStudents.length; i++) {
-      handleChange(classStudents[i].id, field, val);
+      updates.push({
+        studentId: classStudents[i].id,
+        subject: subjectName,
+        term: selectedGradeTerm,
+        monthKey: selectedMonth,
+        field,
+        value: val,
+      });
     }
-    setToastMessage?.(`⬇️ تم سحب الدرجة (${val}) لجميع الطلاب بالأسفل (${classStudents.length - 1 - startIndex} طالب).`);
+    if (updates.length > 0) {
+      stageGradesLocal?.(updates, students);
+    }
+    setToastMessage?.(`⬇️ تم تعبئة (${val}) لعدد (${updates.length}) طالب — اضغط «حفظ الدرجات المدخلة» للحفظ.`);
+  };
+
+  const handleFillLeft = (studentId, startField, val) => {
+    const { compatible, skipped } = getCompatibleLeftFields(startField, val);
+    const updates = compatible.map((c) => ({
+      studentId,
+      subject: subjectName,
+      term: selectedGradeTerm,
+      monthKey: selectedMonth,
+      field: c.field,
+      value: val,
+    }));
+    if (updates.length > 0) {
+      stageGradesLocal?.(updates, students);
+    }
+    setToastMessage?.(`${formatFillLeftMessage(val, updates.length, skipped)} — اضغط «حفظ الدرجات المدخلة» للحفظ.`);
   };
 
   return (
@@ -561,9 +781,23 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
               onClick={handleCopyPrevMonth}
               style={{ padding: '5px 10px', fontWeight: 700, color: '#0369a1', borderColor: 'rgba(3,105,161,0.4)', background: '#f0f9ff' }}
             >
-              📥 نسخ درجات الشهر السابق لهذا الكشف
+              📥 نسخ درجات الشهر السابق
             </button>
           )}
+          <CopyPrevMonthModal
+            isOpen={showCopyPrevMonthModal}
+            onClose={() => setShowCopyPrevMonthModal(false)}
+            classId={targetClassId}
+            className={selectedClass}
+            subjectId={subjectId}
+            subjectName={subjectName}
+            term={selectedGradeTerm}
+            toMonth={selectedMonth}
+            onSuccess={async (res) => {
+              setToastMessage?.(res?.message || 'تم نسخ درجات الشهر السابق بنجاح.');
+              if (targetClassId) await fetchClassGrades?.(targetClassId, true);
+            }}
+          />
           {isAdmin && (
             <>
               <span style={{ opacity: 0.4 }}>|</span>
@@ -591,6 +825,32 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
       )}
 
       {/* جدول المحصلة الشهرية أو التقدير الوصفي للمادة التقديرية */}
+      {pendingGradeUpdates?.length > 0 && (
+        <div className="no-print" style={{ padding: '7px 12px', borderRadius: '8px', background: '#ecfdf5', border: '1px solid #6ee7b7', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '12.5px', color: '#065f46' }}>
+          <span>توجد ({pendingGradeUpdates.length}) درجة معبأة في الواجهة بانتظار الحفظ.</span>
+          <button
+            type="button"
+            onClick={() => commitPendingGrades?.(students, subjects)}
+            style={{ border: 'none', background: '#059669', color: '#ffffff', borderRadius: '6px', cursor: 'pointer', padding: '4px 12px', fontSize: '12px', fontWeight: 800 }}
+          >
+            💾 {t.saveGradesBtn} ({pendingGradeUpdates.length})
+          </button>
+        </div>
+      )}
+
+      {clipboard && (
+        <div className="no-print" style={{ padding: '7px 12px', borderRadius: '8px', background: '#eff6ff', border: '1px solid #93c5fd', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '12.5px', color: '#1e3a8a' }}>
+          <span>
+            {clipboard.mode === 'row'
+              ? `📋 حافظة الدرجات: صف الطالب (${clipboard.source.studentName}) من مادة (${clipboard.source.subjectName} — ${clipboard.source.className}). اختر أي صف طالب للصق.`
+              : `📋 حافظة الدرجات: عمود (${clipboard.source.fieldLabel}) من مادة (${clipboard.source.subjectName} — ${clipboard.source.className}) (${clipboard.entries?.length || 0} طالب). اضغط 📥 في رأس العمود المتوافق للصق.`}
+          </span>
+          <button type="button" className="lang-btn" onClick={() => writeGradeClipboard(null)} style={{ padding: '3px 8px', fontSize: '11.5px', fontWeight: 700 }}>
+            ✕ مسح الحافظة
+          </button>
+        </div>
+      )}
+
       {isDescriptive ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
           <div style={{ padding: '10px 14px', borderRadius: '8px', background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1e3a8a', fontWeight: 700, fontSize: '13px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
@@ -646,7 +906,22 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
                 </tr>
               </thead>
               <tbody>
-                {classStudents.length === 0 ? (
+                {studentsLoading ? (
+                  <tr>
+                    <td colSpan={3} style={{ textAlign: 'center', padding: '24px', fontWeight: 700, color: 'var(--color-text-secondary)' }}>
+                      {lang === 'ar' ? '⏳ جارٍ تحميل بيانات الطلاب...' : 'Loading students...'}
+                    </td>
+                  </tr>
+                ) : studentsError ? (
+                  <tr>
+                    <td colSpan={3} style={{ textAlign: 'center', padding: '24px', color: '#b91c1c', fontWeight: 700 }}>
+                      <span>{lang === 'ar' ? '⚠️ تعذر تحميل بيانات الطلاب' : 'Failed to load students'}</span>
+                      <button type="button" className="btn-primary" onClick={() => refetchStudents?.()} style={{ marginInlineStart: '10px', padding: '4px 12px', fontSize: '12px' }}>
+                        🔄 {lang === 'ar' ? 'إعادة المحاولة' : 'Retry'}
+                      </button>
+                    </td>
+                  </tr>
+                ) : classStudents.length === 0 ? (
                   <tr>
                     <td colSpan={3} style={{ textAlign: 'center', padding: '24px', opacity: 0.7 }}>
                       {lang === 'ar' ? 'لا يوجد طلاب في هذا الصف.' : 'No students in this class.'}
@@ -704,17 +979,62 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
               <th className="sticky-col-name" style={{ textAlign: 'right', minWidth: '165px', padding: '6px 8px' }}>
                 {lang === 'ar' ? 'اسم الطالب' : 'Student Name'}
               </th>
-              <th style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>{toWesternDigits(t.hwLabel || 'الواجبات (15)')}</th>
-              <th style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>{toWesternDigits(t.attLabel || 'المواظبة (15)')}</th>
-              <th style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>{toWesternDigits(t.behLabel || 'السلوك (10)')}</th>
-              <th style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>{toWesternDigits(t.oralLabel || 'الشفهي (10)')}</th>
-              <th style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>{toWesternDigits(t.wrtLabel || 'التحريري (50)')}</th>
+              <th style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  <span>{toWesternDigits(t.hwLabel || 'الواجبات (15)')}</span>
+                  {canEdit && <button type="button" title="نسخ عمود الواجبات" onClick={() => handleCopyColumn('homework')} style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '11px', padding: '1px 3px' }}>📋</button>}
+                  {canEdit && clipboard?.mode === 'column' && <button type="button" title="لصق في عمود الواجبات" onClick={() => handlePasteColumn('homework')} style={{ border: 'none', background: '#dbeafe', borderRadius: '4px', cursor: 'pointer', fontSize: '11px', padding: '1px 4px' }}>📥</button>}
+                </div>
+              </th>
+              <th style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  <span>{toWesternDigits(t.attLabel || 'المواظبة (15)')}</span>
+                  {canEdit && <button type="button" title="نسخ عمود المواظبة" onClick={() => handleCopyColumn('attendance')} style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '11px', padding: '1px 3px' }}>📋</button>}
+                  {canEdit && clipboard?.mode === 'column' && <button type="button" title="لصق في عمود المواظبة" onClick={() => handlePasteColumn('attendance')} style={{ border: 'none', background: '#dbeafe', borderRadius: '4px', cursor: 'pointer', fontSize: '11px', padding: '1px 4px' }}>📥</button>}
+                </div>
+              </th>
+              <th style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  <span>{toWesternDigits(t.behLabel || 'السلوك (10)')}</span>
+                  {canEdit && <button type="button" title="نسخ عمود السلوك" onClick={() => handleCopyColumn('behavior')} style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '11px', padding: '1px 3px' }}>📋</button>}
+                  {canEdit && clipboard?.mode === 'column' && <button type="button" title="لصق في عمود السلوك" onClick={() => handlePasteColumn('behavior')} style={{ border: 'none', background: '#dbeafe', borderRadius: '4px', cursor: 'pointer', fontSize: '11px', padding: '1px 4px' }}>📥</button>}
+                </div>
+              </th>
+              <th style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  <span>{toWesternDigits(t.oralLabel || 'الشفهي (10)')}</span>
+                  {canEdit && <button type="button" title="نسخ عمود الشفهي" onClick={() => handleCopyColumn('oral')} style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '11px', padding: '1px 3px' }}>📋</button>}
+                  {canEdit && clipboard?.mode === 'column' && <button type="button" title="لصق في عمود الشفهي" onClick={() => handlePasteColumn('oral')} style={{ border: 'none', background: '#dbeafe', borderRadius: '4px', cursor: 'pointer', fontSize: '11px', padding: '1px 4px' }}>📥</button>}
+                </div>
+              </th>
+              <th style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  <span>{toWesternDigits(t.wrtLabel || 'التحريري (50)')}</span>
+                  {canEdit && <button type="button" title="نسخ عمود التحريري" onClick={() => handleCopyColumn('written')} style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '11px', padding: '1px 3px' }}>📋</button>}
+                  {canEdit && clipboard?.mode === 'column' && <button type="button" title="لصق في عمود التحريري" onClick={() => handlePasteColumn('written')} style={{ border: 'none', background: '#dbeafe', borderRadius: '4px', cursor: 'pointer', fontSize: '11px', padding: '1px 4px' }}>📥</button>}
+                </div>
+              </th>
               <th style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>{lang === 'ar' ? 'المجموع (100)' : 'Total (100)'}</th>
               <th style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>{lang === 'ar' ? 'المحصلة (20)' : 'Coursework (20)'}</th>
             </tr>
           </thead>
           <tbody>
-            {classStudents.length === 0 ? (
+            {studentsLoading ? (
+              <tr>
+                <td colSpan={9} style={{ textAlign: 'center', padding: '24px', fontWeight: 700, color: 'var(--color-text-secondary)' }}>
+                  {lang === 'ar' ? '⏳ جارٍ تحميل بيانات الطلاب...' : 'Loading students...'}
+                </td>
+              </tr>
+            ) : studentsError ? (
+              <tr>
+                <td colSpan={9} style={{ textAlign: 'center', padding: '24px', color: '#b91c1c', fontWeight: 700 }}>
+                  <span>{lang === 'ar' ? '⚠️ تعذر تحميل بيانات الطلاب' : 'Failed to load students'}</span>
+                  <button type="button" className="btn-primary" onClick={() => refetchStudents?.()} style={{ marginInlineStart: '10px', padding: '4px 12px', fontSize: '12px' }}>
+                    🔄 {lang === 'ar' ? 'إعادة المحاولة' : 'Retry'}
+                  </button>
+                </td>
+              </tr>
+            ) : classStudents.length === 0 ? (
               <tr>
                 <td colSpan={9} style={{ textAlign: 'center', padding: '24px', opacity: 0.7 }}>
                   {lang === 'ar' ? 'لا يوجد طلاب في هذا الصف.' : 'No students in this class.'}
@@ -729,22 +1049,36 @@ const MonthlySheetsView = memo(function MonthlySheetsView({
                 const editable = canAction('detailedGrades', 'update');
 
                 return (
-                  <tr key={st.id}>
-                    <td style={{ textAlign: 'center', fontWeight: 600 }}>{idx + 1}</td>
-                    <td className="sticky-col-name" style={{ textAlign: 'right', fontWeight: 700 }}>
+                  <tr
+                    key={st.id}
+                    className={activeRowId === st.id ? 'active-student-row' : ''}
+                    onClick={() => setActiveRowId(st.id)}
+                  >
+                    <td style={{ textAlign: 'center', fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                      <span>{idx + 1}</span>
+                      {editable && (
+                        <span className="no-print" style={{ marginInlineStart: '4px', display: 'inline-flex', gap: '2px' }} onClick={(e) => e.stopPropagation()}>
+                          <button type="button" title="نسخ صف الطالب" onClick={() => handleCopyRow(st)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '11px', padding: '0 2px' }}>📋</button>
+                          {clipboard?.mode === 'row' && (
+                            <button type="button" title="لصق درجات الصف هنا" onClick={() => handlePasteRow(st)} style={{ border: 'none', background: '#dbeafe', borderRadius: '4px', cursor: 'pointer', fontSize: '11px', padding: '0 3px' }}>📥</button>
+                          )}
+                        </span>
+                      )}
+                    </td>
+                    <td className="sticky-col-name" style={{ textAlign: 'right', fontWeight: 700, cursor: 'pointer' }}>
                       {lang === 'ar' ? (st.name || st.name_ar) : (st.nameEn || st.name)}
                     </td>
                     <td>
-                      <GradeInput min="0" max="15" value={mData.homework ?? 0} disabled={!editable} onChange={(val) => handleChange(st.id, 'homework', val)} onFillDown={(val) => handleFillDown(idx, 'homework', val)} />
+                      <GradeInput min="0" max="15" value={mData.homework ?? 0} disabled={!editable} onChange={(val) => handleChange(st.id, 'homework', val)} onFillDown={(val) => handleFillDown(idx, 'homework', val)} onFillLeft={(val) => handleFillLeft(st.id, 'homework', val)} />
                     </td>
                     <td>
-                      <GradeInput min="0" max="15" value={mData.attendance ?? 0} disabled={!editable} onChange={(val) => handleChange(st.id, 'attendance', val)} onFillDown={(val) => handleFillDown(idx, 'attendance', val)} />
+                      <GradeInput min="0" max="15" value={mData.attendance ?? 0} disabled={!editable} onChange={(val) => handleChange(st.id, 'attendance', val)} onFillDown={(val) => handleFillDown(idx, 'attendance', val)} onFillLeft={(val) => handleFillLeft(st.id, 'attendance', val)} />
                     </td>
                     <td>
-                      <GradeInput min="0" max="10" value={mData.behavior ?? 0} disabled={!editable} onChange={(val) => handleChange(st.id, 'behavior', val)} onFillDown={(val) => handleFillDown(idx, 'behavior', val)} />
+                      <GradeInput min="0" max="10" value={mData.behavior ?? 0} disabled={!editable} onChange={(val) => handleChange(st.id, 'behavior', val)} onFillDown={(val) => handleFillDown(idx, 'behavior', val)} onFillLeft={(val) => handleFillLeft(st.id, 'behavior', val)} />
                     </td>
                     <td>
-                      <GradeInput min="0" max="10" value={mData.oral ?? 0} disabled={!editable} onChange={(val) => handleChange(st.id, 'oral', val)} onFillDown={(val) => handleFillDown(idx, 'oral', val)} />
+                      <GradeInput min="0" max="10" value={mData.oral ?? 0} disabled={!editable} onChange={(val) => handleChange(st.id, 'oral', val)} onFillDown={(val) => handleFillDown(idx, 'oral', val)} onFillLeft={(val) => handleFillLeft(st.id, 'oral', val)} />
                     </td>
                     <td>
                       <GradeInput min="0" max="50" value={mData.written ?? 0} disabled={!editable} onChange={(val) => handleChange(st.id, 'written', val)} onFillDown={(val) => handleFillDown(idx, 'written', val)} />

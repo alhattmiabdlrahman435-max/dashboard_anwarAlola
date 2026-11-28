@@ -16,6 +16,8 @@ class TeacherSubject extends Model
         'is_custom_type' => 'boolean',
         'show_in_grade_sheet' => 'boolean',
         'show_in_certificate' => 'boolean',
+        'show_in_control' => 'boolean',
+        'show_in_parent' => 'boolean',
     ];
 
     public function teacher()

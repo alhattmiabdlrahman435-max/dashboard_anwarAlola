@@ -1,21 +1,18 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useContext, useMemo } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import ClassesContext from './ClassesContext';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../Auth/useAuth';
+import { AcademicYearContext } from '../AcademicYear/AcademicYearContext';
 import { classesService } from '../../services/classes/classes.service';
 
 export default function ClassesProvider({ children }) {
   const { lang, setToastMessage } = useApp();
   const { isAuthenticated } = useAuth();
+  const academicYearId = useContext(AcademicYearContext)?.selectedYearId || localStorage.getItem('selected_academic_year_id') || 'default';
+  const queryClient = useQueryClient();
 
-  // ─── Classes state ────────────────────────────────────────────────
-  const [classes, setClasses] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [isStale, setIsStale] = useState(true);
-
-  const fetchRequestRef = useRef(0);
-  const stateRef = useRef({ isStale: true, count: 0 });
-  stateRef.current = { isStale, count: classes.length };
+  const classesQueryKey = useMemo(() => ['classes', academicYearId], [academicYearId]);
 
   // ─── الترتيب الرسمي لصفوف المدرسة ─────────────────────────────────
   const GRADE_ORDER = [
@@ -67,86 +64,88 @@ export default function ClassesProvider({ children }) {
     'د',
   ]);
 
-  // ─── Fetch Classes ────────────────────────────────────────────────
-  const fetchClasses = useCallback((...args) => {
-    const force = args.find(a => typeof a === 'boolean') || false;
-    if (!force && !stateRef.current.isStale && stateRef.current.count > 0) {
-      return;
-    }
-    const reqId = ++fetchRequestRef.current;
-    setLoading(true);
-    classesService.getClasses()
-      .then((data) => {
-        // Guard: ignore response if user has logged out
-        if (!localStorage.getItem('auth_token')) return;
-        if (reqId !== fetchRequestRef.current) return;
-        if (data.success) {
-          const mapped = data.classes.map((cls) => {
-            const classSubjects = cls.subjects
-              ? cls.subjects.map((sub) => sub.name_ar)
-              : [];
-            return {
-              id: `cls-${cls.id}`,
-              numericId: cls.id,
-              name: `${cls.grade_ar} - ${cls.section_ar}`,
-              nameEn: `${cls.grade_en} - ${cls.section_en}`,
-              grade: cls.grade_ar,
-              grade_ar: cls.grade_ar,
-              gradeEn: cls.grade_en,
-              grade_en: cls.grade_en,
-              section: cls.section_ar,
-              section_ar: cls.section_ar,
-              sectionEn: cls.section_en,
-              section_en: cls.section_en,
-              subjects: classSubjects,
-              subjectTeachers: cls.subject_teachers || {},
-              subjectConfigs: cls.subject_configs || {},
-              studentsCount: cls.students_count ?? 0,
-              branch: cls.branch || '',
-            };
-          }).sort((a, b) => {
-            const rDiff = gradeRank(a.grade_ar) - gradeRank(b.grade_ar);
-            if (rDiff !== 0) return rDiff;
-            return String(a.section_ar || '').localeCompare(String(b.section_ar || ''), 'ar');
-          });
-          setClasses(mapped);
-          setIsStale(false);
-
-          // اعتماد الصفوف الموجودة فعلياً في قاعدة البيانات مرتبة بدون صفوف زائدة في الأسفل
-          const dbGrades = Array.from(new Set(mapped.map((c) => c.grade_ar).filter(Boolean)));
-          if (dbGrades.length > 0) {
-            setAvailableGrades(dbGrades);
-          }
-
-          // Merge DB sections into availableSections to prevent deletion
-          const dbSections = mapped.map((c) => c.section_ar).filter(Boolean);
-          if (dbSections.length > 0) {
-            setAvailableSections((prev) => {
-              const merged = new Set([...prev, ...dbSections]);
-              return Array.from(merged);
-            });
-          }
-        }
-      })
-      .catch((err) => {
-        if (reqId === fetchRequestRef.current) {
-          console.error('Error fetching classes:', err);
-        }
-      })
-      .finally(() => {
-        if (reqId === fetchRequestRef.current) {
-          setLoading(false);
-        }
-      });
+  const mapClassesList = useCallback((rawClasses) => {
+    if (!Array.isArray(rawClasses)) return [];
+    return rawClasses.map((cls) => {
+      const classSubjects = cls.subjects
+        ? cls.subjects.map((sub) => sub.name_ar)
+        : [];
+      return {
+        id: `cls-${cls.id}`,
+        numericId: cls.id,
+        name: `${cls.grade_ar} - ${cls.section_ar}`,
+        nameEn: `${cls.grade_en} - ${cls.section_en}`,
+        grade: cls.grade_ar,
+        grade_ar: cls.grade_ar,
+        gradeEn: cls.grade_en,
+        grade_en: cls.grade_en,
+        section: cls.section_ar,
+        section_ar: cls.section_ar,
+        sectionEn: cls.section_en,
+        section_en: cls.section_en,
+        subjects: classSubjects,
+        subjectTeachers: cls.subject_teachers || {},
+        subjectConfigs: cls.subject_configs || {},
+        studentsCount: cls.students_count ?? 0,
+        branch: cls.branch || '',
+      };
+    }).sort((a, b) => {
+      const rDiff = gradeRank(a.grade_ar) - gradeRank(b.grade_ar);
+      if (rDiff !== 0) return rDiff;
+      return String(a.section_ar || '').localeCompare(String(b.section_ar || ''), 'ar');
+    });
   }, []);
 
-  // ─── Auto-fetch on auth ───────────────────────────────────────────
+  const { data: queryClasses, isPending, isFetching } = useQuery({
+    queryKey: classesQueryKey,
+    queryFn: async ({ signal }) => {
+      const data = await classesService.getClasses({ signal });
+      return data?.success ? mapClassesList(data.classes) : [];
+    },
+    enabled: Boolean(isAuthenticated),
+  });
+
+  const classes = useMemo(() => queryClasses || [], [queryClasses]);
+  const loading = isPending;
+
+  const setClasses = useCallback(
+    (updater) => {
+      queryClient.setQueryData(classesQueryKey, (prev = []) =>
+        typeof updater === 'function' ? updater(prev) : updater
+      );
+    },
+    [queryClient, classesQueryKey]
+  );
+
+  // Sync availableGrades & availableSections from fetched classes
   useEffect(() => {
-    if (!isAuthenticated) {
-      setClasses([]);
-      setIsStale(true);
+    if (classes.length === 0) return;
+    const dbGrades = Array.from(new Set(classes.map((c) => c.grade_ar).filter(Boolean)));
+    if (dbGrades.length > 0) {
+      setAvailableGrades(dbGrades);
     }
-  }, [isAuthenticated]);
+    const dbSections = classes.map((c) => c.section_ar).filter(Boolean);
+    if (dbSections.length > 0) {
+      setAvailableSections((prev) => Array.from(new Set([...prev, ...dbSections])));
+    }
+  }, [classes]);
+
+  // ─── Fetch Classes ────────────────────────────────────────────────
+  const fetchClasses = useCallback((arg) => {
+    const isForce =
+      arg === true ||
+      (typeof arg === 'object' && arg !== null && arg.force === true);
+    if (isForce) {
+      return queryClient.invalidateQueries({ queryKey: ['classes'] });
+    }
+    return queryClient.ensureQueryData({
+      queryKey: classesQueryKey,
+      queryFn: async ({ signal }) => {
+        const data = await classesService.getClasses({ signal });
+        return data?.success ? mapClassesList(data.classes) : [];
+      },
+    });
+  }, [queryClient, classesQueryKey, mapClassesList]);
 
   // ─── CRUD: Classes ────────────────────────────────────────────────
   const handleAddClass = useCallback((newClass) => {

@@ -45,9 +45,13 @@ export const settingsService = {
   saveDetailedGrade: (payload) => {
     return api.post("/api/grades/detailed", payload);
   },
+
+  saveDetailedGradesBulk: (items) => {
+    return api.post("/api/grades/detailed/bulk", { items });
+  },
   
-  getExamSchedules: (queryString = '') => {
-    return api.get(`/api/exam-schedules${queryString}`);
+  getExamSchedules: (queryString = '', options = {}) => {
+    return api.get(`/api/exam-schedules${queryString}`, options);
   },
   
   addExamSchedule: (payload) => {

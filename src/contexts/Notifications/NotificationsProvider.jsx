@@ -86,6 +86,11 @@ export default function NotificationsProvider({ children }) {
               editedAt: notif.edited_at || null,
               type: type,
               isRead: !!notif.is_read,
+              attachmentUrl: notif.attachment_url || null,
+              receiptStatus: notif.receipt_status || (notif.is_read ? "read" : "sent"),
+              deliveredCount: Number(notif.delivered_count ?? 0),
+              readCount: Number(notif.read_count ?? 0),
+              readers: Array.isArray(notif.readers) ? notif.readers : [],
               isOutbound: !isSystemAlertForAdmin,
               studentId: notif.student_id || (notif.target_type === "by_student" ? notif.target_id : null),
               studentName: studentName,
@@ -154,13 +159,29 @@ export default function NotificationsProvider({ children }) {
         setTimeout(() => setToastMessage(''), 4000);
         return;
       }
-      notificationsService.sendNotification({
+      let payload;
+      if (newNotification.imageFile) {
+        const fd = new FormData();
+        fd.append("title", newNotification.title);
+        fd.append("content", newNotification.content);
+        fd.append("target_type", targetType);
+        if (targetId !== null && targetId !== undefined && targetId !== "") {
+          fd.append("target_id", String(targetId));
+        }
+        const sIds = newNotification.studentIds || (targetId ? [targetId] : []);
+        sIds.forEach((id) => fd.append("student_ids[]", String(id)));
+        fd.append("image", newNotification.imageFile);
+        payload = fd;
+      } else {
+        payload = {
           title: newNotification.title,
           content: newNotification.content,
           target_type: targetType,
           target_id: targetId,
           student_ids: newNotification.studentIds || (targetId ? [targetId] : []),
-        })
+        };
+      }
+      notificationsService.sendNotification(payload)
         .then((data) => {
           if (data.success) {
             setToastMessage(t.notificationSuccessToast);

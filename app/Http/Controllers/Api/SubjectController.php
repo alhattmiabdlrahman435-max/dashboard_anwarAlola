@@ -35,17 +35,24 @@ class SubjectController extends Controller implements HasMiddleware
         $validated = $request->validate([
             'name_ar' => 'required|string',
             'name_en' => 'required|string',
-            'default_type' => 'nullable|in:basic,descriptive',
+            'default_type' => 'nullable|in:basic,descriptive,internal',
             'show_in_grade_sheet' => 'nullable|boolean',
             'show_in_certificate' => 'nullable|boolean',
+            'show_in_control' => 'nullable|boolean',
+            'show_in_parent' => 'nullable|boolean',
         ]);
+
+        $type = $validated['default_type'] ?? Subject::TYPE_BASIC;
+        $defaultVisible = $type !== Subject::TYPE_INTERNAL;
 
         $subject = Subject::create([
             'name_ar' => $validated['name_ar'],
             'name_en' => $validated['name_en'],
-            'default_type' => $validated['default_type'] ?? Subject::TYPE_BASIC,
-            'show_in_grade_sheet' => $validated['show_in_grade_sheet'] ?? true,
-            'show_in_certificate' => $validated['show_in_certificate'] ?? true,
+            'default_type' => $type,
+            'show_in_grade_sheet' => $validated['show_in_grade_sheet'] ?? $defaultVisible,
+            'show_in_certificate' => $validated['show_in_certificate'] ?? $defaultVisible,
+            'show_in_control' => $validated['show_in_control'] ?? ($type === Subject::TYPE_BASIC),
+            'show_in_parent' => $validated['show_in_parent'] ?? $defaultVisible,
         ]);
 
         return response()->json([
@@ -74,9 +81,11 @@ class SubjectController extends Controller implements HasMiddleware
         $validated = $request->validate([
             'name_ar' => 'sometimes|required|string',
             'name_en' => 'sometimes|required|string',
-            'default_type' => 'sometimes|in:basic,descriptive',
+            'default_type' => 'sometimes|in:basic,descriptive,internal',
             'show_in_grade_sheet' => 'sometimes|boolean',
             'show_in_certificate' => 'sometimes|boolean',
+            'show_in_control' => 'sometimes|boolean',
+            'show_in_parent' => 'sometimes|boolean',
             'apply_scope' => 'sometimes|in:new_only,current_year',
             'force_override_custom' => 'sometimes|boolean',
             'confirm_with_existing_grades' => 'sometimes|boolean',
@@ -108,7 +117,7 @@ class SubjectController extends Controller implements HasMiddleware
             ];
         }
 
-        $subject->fill(collect($validated)->only(['name_ar', 'name_en', 'show_in_grade_sheet', 'show_in_certificate'])->all());
+        $subject->fill(collect($validated)->only(['name_ar', 'name_en', 'show_in_grade_sheet', 'show_in_certificate', 'show_in_control', 'show_in_parent'])->all());
         $subject->save();
 
         return response()->json([

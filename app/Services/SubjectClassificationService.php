@@ -17,10 +17,15 @@ class SubjectClassificationService
 {
     public const TYPE_BASIC = Subject::TYPE_BASIC;
     public const TYPE_DESCRIPTIVE = Subject::TYPE_DESCRIPTIVE;
+    public const TYPE_INTERNAL = Subject::TYPE_INTERNAL;
 
     public static function normalizeType(?string $type): string
     {
-        return $type === self::TYPE_DESCRIPTIVE ? self::TYPE_DESCRIPTIVE : self::TYPE_BASIC;
+        return match ($type) {
+            self::TYPE_DESCRIPTIVE => self::TYPE_DESCRIPTIVE,
+            self::TYPE_INTERNAL => self::TYPE_INTERNAL,
+            default => self::TYPE_BASIC,
+        };
     }
 
     /**
@@ -97,11 +102,8 @@ class SubjectClassificationService
             $sub = $ts->subject;
             $effectiveType = $ts->is_custom_type
                 ? self::normalizeType($ts->subject_type ?: $sub->default_type)
-                : self::normalizeType(
-                    ($ts->subject_type === self::TYPE_DESCRIPTIVE || $sub->default_type === self::TYPE_DESCRIPTIVE)
-                        ? self::TYPE_DESCRIPTIVE
-                        : self::TYPE_BASIC
-                );
+                : self::normalizeType($ts->subject_type ?: $sub->default_type);
+            $isBasic = $effectiveType === self::TYPE_BASIC;
             return [
                 'assignment_id' => $ts->id,
                 'subject_id' => $sub->id,
@@ -110,8 +112,10 @@ class SubjectClassificationService
                 'default_type' => self::normalizeType($sub->default_type),
                 'subject_type' => $effectiveType,
                 'is_custom_type' => (bool) $ts->is_custom_type,
-                'show_in_grade_sheet' => $effectiveType === self::TYPE_BASIC ? true : (bool) $ts->show_in_grade_sheet,
-                'show_in_certificate' => $effectiveType === self::TYPE_BASIC ? true : (bool) $ts->show_in_certificate,
+                'show_in_grade_sheet' => $isBasic ? true : (bool) ($ts->show_in_grade_sheet ?? false),
+                'show_in_certificate' => $isBasic ? true : (bool) ($ts->show_in_certificate ?? false),
+                'show_in_control' => $isBasic ? true : (bool) ($ts->show_in_control ?? ($effectiveType === self::TYPE_INTERNAL ? false : true)),
+                'show_in_parent' => $isBasic ? true : (bool) ($ts->show_in_parent ?? ($effectiveType === self::TYPE_INTERNAL ? false : true)),
             ];
         });
     }

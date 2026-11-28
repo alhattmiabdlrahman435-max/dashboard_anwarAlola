@@ -73,14 +73,17 @@ class ClassController extends Controller implements HasMiddleware
                     }
                     if ($subName && !isset($subjectConfigs[$subName])) {
                         $effectiveType = \App\Services\SubjectClassificationService::normalizeType($ts->subject_type ?: $ts->subject->default_type);
+                        $isBasic = $effectiveType === 'basic';
                         $subjectConfigs[$subName] = [
                             'assignment_id' => $ts->id,
                             'subject_id' => $ts->subject->id,
                             'default_type' => \App\Services\SubjectClassificationService::normalizeType($ts->subject->default_type),
                             'subject_type' => $effectiveType,
                             'is_custom_type' => (bool) $ts->is_custom_type,
-                            'show_in_grade_sheet' => $effectiveType === 'basic' ? true : (bool) $ts->show_in_grade_sheet,
-                            'show_in_certificate' => $effectiveType === 'basic' ? true : (bool) $ts->show_in_certificate,
+                            'show_in_grade_sheet' => $isBasic ? true : (bool) ($ts->show_in_grade_sheet ?? false),
+                            'show_in_certificate' => $isBasic ? true : (bool) ($ts->show_in_certificate ?? false),
+                            'show_in_control' => $isBasic ? true : (bool) ($ts->show_in_control ?? ($effectiveType === 'internal' ? false : true)),
+                            'show_in_parent' => $isBasic ? true : (bool) ($ts->show_in_parent ?? ($effectiveType === 'internal' ? false : true)),
                         ];
                     }
                 }
@@ -142,14 +145,17 @@ class ClassController extends Controller implements HasMiddleware
             if ($ts->subject) {
                 $subName = $ts->subject->name_ar ?? $ts->subject->name;
                 $effectiveType = \App\Services\SubjectClassificationService::normalizeType($ts->subject_type ?: $ts->subject->default_type);
+                $isBasic = $effectiveType === 'basic';
                 $subjectConfigs[$subName] = [
                     'assignment_id' => $ts->id,
                     'subject_id' => $ts->subject->id,
                     'default_type' => \App\Services\SubjectClassificationService::normalizeType($ts->subject->default_type),
                     'subject_type' => $effectiveType,
                     'is_custom_type' => (bool) $ts->is_custom_type,
-                    'show_in_grade_sheet' => $effectiveType === 'basic' ? true : (bool) $ts->show_in_grade_sheet,
-                    'show_in_certificate' => $effectiveType === 'basic' ? true : (bool) $ts->show_in_certificate,
+                    'show_in_grade_sheet' => $isBasic ? true : (bool) ($ts->show_in_grade_sheet ?? false),
+                    'show_in_certificate' => $isBasic ? true : (bool) ($ts->show_in_certificate ?? false),
+                    'show_in_control' => $isBasic ? true : (bool) ($ts->show_in_control ?? ($effectiveType === 'internal' ? false : true)),
+                    'show_in_parent' => $isBasic ? true : (bool) ($ts->show_in_parent ?? ($effectiveType === 'internal' ? false : true)),
                 ];
             }
         }
@@ -278,12 +284,19 @@ class ClassController extends Controller implements HasMiddleware
             $requestedType = isset($cfg['subject_type'])
                 ? \App\Services\SubjectClassificationService::normalizeType($cfg['subject_type'])
                 : $defaultType;
+            $defaultFlag = $requestedType !== 'internal';
             $showInGradeSheet = array_key_exists('show_in_grade_sheet', $cfg)
                 ? (bool) $cfg['show_in_grade_sheet']
-                : ($subObj->show_in_grade_sheet ?? true);
+                : ($subObj->show_in_grade_sheet ?? $defaultFlag);
             $showInCertificate = array_key_exists('show_in_certificate', $cfg)
                 ? (bool) $cfg['show_in_certificate']
-                : ($subObj->show_in_certificate ?? true);
+                : ($subObj->show_in_certificate ?? $defaultFlag);
+            $showInControl = array_key_exists('show_in_control', $cfg)
+                ? (bool) $cfg['show_in_control']
+                : ($subObj->show_in_control ?? ($requestedType === 'basic'));
+            $showInParent = array_key_exists('show_in_parent', $cfg)
+                ? (bool) $cfg['show_in_parent']
+                : ($subObj->show_in_parent ?? $defaultFlag);
 
             $existingRows = \App\Models\TeacherSubject::forAcademicYear($yearId)
                 ->where('class_id', $class->id)
@@ -306,6 +319,8 @@ class ClassController extends Controller implements HasMiddleware
                     'is_custom_type' => $requestedType !== $defaultType,
                     'show_in_grade_sheet' => $showInGradeSheet,
                     'show_in_certificate' => $showInCertificate,
+                    'show_in_control' => $showInControl,
+                    'show_in_parent' => $showInParent,
                 ]);
             } else {
                 foreach ($existingRows as $ts) {
@@ -315,6 +330,8 @@ class ClassController extends Controller implements HasMiddleware
                         'is_custom_type' => $updatedType !== $defaultType,
                         'show_in_grade_sheet' => array_key_exists('show_in_grade_sheet', $cfg) ? $showInGradeSheet : $ts->show_in_grade_sheet,
                         'show_in_certificate' => array_key_exists('show_in_certificate', $cfg) ? $showInCertificate : $ts->show_in_certificate,
+                        'show_in_control' => array_key_exists('show_in_control', $cfg) ? $showInControl : $ts->show_in_control,
+                        'show_in_parent' => array_key_exists('show_in_parent', $cfg) ? $showInParent : $ts->show_in_parent,
                     ]);
                 }
             }

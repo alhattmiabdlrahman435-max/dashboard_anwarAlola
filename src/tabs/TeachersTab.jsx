@@ -22,6 +22,8 @@ export default function TeachersTab() {
   const {
     teachers,
     loading,
+    teachersError,
+    refetchTeachers,
     teachersPagination,
     fetchTeachers,
     handleAddTeacher,
@@ -833,7 +835,7 @@ export default function TeachersTab() {
           setImportErrors(data.errors);
         }
         setToastMessage(data.message);
-        fetchTeachers(localStorage.getItem('auth_token'), true);
+        fetchTeachers({ force: true });
       } else {
         setImportStatus(lang === 'ar' ? 'فشل استيراد البيانات' : 'Import failed');
         if (data.errors && data.errors.length > 0) {
@@ -955,7 +957,31 @@ export default function TeachersTab() {
             </tr>
           </thead>
           <tbody>
-            {teachers.length > 0 ? (
+            {loading ? (
+              <tr>
+                <td colSpan="9" style={{ padding: '48px 24px', textAlign: 'center', color: 'var(--color-text-secondary)' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '10px' }}>
+                    <span style={{ fontWeight: '700', fontSize: '14px' }}>
+                      {lang === 'ar' ? '⏳ جارٍ تحميل بيانات هيئة التدريس...' : 'Loading teaching staff...'}
+                    </span>
+                  </div>
+                </td>
+              </tr>
+            ) : teachersError ? (
+              <tr>
+                <td colSpan="9" style={{ padding: '48px 24px', textAlign: 'center' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '10px' }}>
+                    <span style={{ fontSize: '28px' }}>⚠️</span>
+                    <span style={{ fontWeight: '700', fontSize: '14px', color: '#b91c1c' }}>
+                      {lang === 'ar' ? 'تعذر تحميل بيانات هيئة التدريس. تحقق من الاتصال وأعد المحاولة.' : 'Failed to load teachers.'}
+                    </span>
+                    <button type="button" className="btn-primary" onClick={() => refetchTeachers?.()} style={{ padding: '6px 16px', fontSize: '13px' }}>
+                      🔄 {lang === 'ar' ? 'إعادة المحاولة' : 'Retry'}
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ) : teachers.length > 0 ? (
               teachers.map((teacher) => (
                 <tr key={teacher.id}>
                   <td className="sticky-col-1" style={{ fontFamily: 'var(--font-mono)', fontWeight: 'bold', fontSize: '12px' }}>{teacher.jobId || `T${teacher.id}`}</td>
@@ -1128,7 +1154,18 @@ export default function TeachersTab() {
 
       {/* Mobile Teacher Cards View (Mobile-First / Touch-First System) */}
       <div className="teacher-mobile-cards-grid no-print">
-        {teachers.length > 0 ? (
+        {loading ? (
+          <div style={{ padding: '32px 16px', textAlign: 'center', color: 'var(--color-text-secondary)', fontWeight: '700' }}>
+            {lang === 'ar' ? '⏳ جارٍ تحميل بيانات هيئة التدريس...' : 'Loading teaching staff...'}
+          </div>
+        ) : teachersError ? (
+          <div style={{ padding: '32px 16px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '10px' }}>
+            <span style={{ fontWeight: '700', color: '#b91c1c' }}>{lang === 'ar' ? 'تعذر تحميل بيانات هيئة التدريس' : 'Failed to load teachers'}</span>
+            <button type="button" className="btn-primary" onClick={() => refetchTeachers?.()} style={{ padding: '6px 14px', fontSize: '13px' }}>
+              🔄 {lang === 'ar' ? 'إعادة المحاولة' : 'Retry'}
+            </button>
+          </div>
+        ) : teachers.length > 0 ? (
           teachers.map((teacher) => (
             <div key={teacher.id} className="teacher-mobile-card">
               <div className="teacher-card-top">

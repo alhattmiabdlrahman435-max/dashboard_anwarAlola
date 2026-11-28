@@ -17,7 +17,7 @@ export default function FinanceTab() {
     canAction
   } = useApp();
   const { classes, fetchClasses } = useClasses();
-  const { tuitionFees, financePagination, financeStats, handleAddPayment, fetchFinanceData, loading } = useFinance();
+  const { tuitionFees, financePagination, financeStats, handleAddPayment, fetchFinanceData, loading, statsLoading, financeError, refetchFinance } = useFinance();
   const { students, fetchStudents } = useStudents();
   const { currentUser } = useAuth();
 
@@ -243,7 +243,7 @@ export default function FinanceTab() {
           <div className="stat-icon-wrapper" style={{ fontSize: '24px' }}>🏦</div>
           <div>
             <div style={{ fontSize: '12px', fontWeight: 'bold', color: 'var(--color-text-secondary)' }}>{t.totalRequiredFees}</div>
-            <div style={{ fontSize: '20px', fontWeight: '900', fontFamily: 'var(--font-mono)' }}>{globalRequired.toLocaleString()} {currencySymbol}</div>
+            <div style={{ fontSize: '20px', fontWeight: '900', fontFamily: 'var(--font-mono)' }}>{statsLoading ? '...' : `${globalRequired.toLocaleString()} ${currencySymbol}`}</div>
           </div>
         </div>
 
@@ -251,7 +251,7 @@ export default function FinanceTab() {
           <div className="stat-icon-wrapper" style={{ fontSize: '24px', color: 'var(--color-success)', backgroundColor: 'rgba(22, 163, 74, 0.08)' }}>💰</div>
           <div>
             <div style={{ fontSize: '12px', fontWeight: 'bold', color: 'var(--color-text-secondary)' }}>{t.totalPaidFees}</div>
-            <div style={{ fontSize: '20px', fontWeight: '900', fontFamily: 'var(--font-mono)', color: 'var(--color-success)' }}>{globalPaid.toLocaleString()} {currencySymbol}</div>
+            <div style={{ fontSize: '20px', fontWeight: '900', fontFamily: 'var(--font-mono)', color: 'var(--color-success)' }}>{statsLoading ? '...' : `${globalPaid.toLocaleString()} ${currencySymbol}`}</div>
           </div>
         </div>
 
@@ -259,7 +259,7 @@ export default function FinanceTab() {
           <div className="stat-icon-wrapper" style={{ fontSize: '24px', color: 'var(--color-error)', backgroundColor: 'rgba(220, 38, 38, 0.08)' }}>⚖️</div>
           <div>
             <div style={{ fontSize: '12px', fontWeight: 'bold', color: 'var(--color-text-secondary)' }}>{t.totalRemainingFees}</div>
-            <div style={{ fontSize: '20px', fontWeight: '900', fontFamily: 'var(--font-mono)', color: 'var(--color-error)' }}>{globalRemaining.toLocaleString()} {currencySymbol}</div>
+            <div style={{ fontSize: '20px', fontWeight: '900', fontFamily: 'var(--font-mono)', color: 'var(--color-error)' }}>{statsLoading ? '...' : `${globalRemaining.toLocaleString()} ${currencySymbol}`}</div>
           </div>
         </div>
 
@@ -372,6 +372,25 @@ export default function FinanceTab() {
                       </tr>
                     );
                   })
+                ) : loading ? (
+                  <tr>
+                    <td colSpan="3" style={{ padding: '48px 24px', textAlign: 'center', color: 'var(--color-text-secondary)' }}>
+                      {lang === 'ar' ? 'جاري تحميل الحسابات المالية...' : 'Loading student accounts...'}
+                    </td>
+                  </tr>
+                ) : financeError ? (
+                  <tr>
+                    <td colSpan="3" style={{ padding: '48px 24px', textAlign: 'center' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '10px' }}>
+                        <span style={{ fontWeight: '600', fontSize: '15px', color: 'var(--color-error)' }}>
+                          {lang === 'ar' ? 'تعذر تحميل البيانات المالية' : 'Failed to load financial data'}
+                        </span>
+                        <button type="button" className="btn btn-outline btn-sm" onClick={() => refetchFinance()}>
+                          {lang === 'ar' ? 'إعادة المحاولة' : 'Retry'}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
                 ) : (
                   <tr>
                     <td colSpan="3" style={{ padding: '48px 24px', textAlign: 'center' }}>

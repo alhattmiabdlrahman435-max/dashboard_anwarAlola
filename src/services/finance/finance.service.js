@@ -1,12 +1,12 @@
 import { api } from '../api';
 
 export const financeService = {
-  getFinanceStudents: (queryString = '') => {
-    return api.get(`/api/finance/students${queryString}`);
+  getFinanceStudents: (queryString = '', options = {}) => {
+    return api.get(`/api/finance/students${queryString}`, options);
   },
   
-  getFinanceStats: () => {
-    return api.get("/api/finance/stats");
+  getFinanceStats: (options = {}) => {
+    return api.get("/api/finance/stats", options);
   },
   
   addPayment: (payload) => {

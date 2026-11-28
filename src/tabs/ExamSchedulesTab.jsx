@@ -21,6 +21,9 @@ export default function ExamSchedulesTab() {
   const {
     examSchedules,
     examSchedulesPagination,
+    examSchedulesLoading,
+    examSchedulesError,
+    refetchExamSchedules,
     handlePublishExamSchedule: publishExamSchedule,
     handleDuplicateExamSchedule,
     handleUpdateExamSchedule,
@@ -812,7 +815,22 @@ export default function ExamSchedulesTab() {
           <span>{t.examSchedulesList}</span>
         </h4>
 
-        {examSchedules.length > 0 ? (
+        {examSchedulesLoading ? (
+          <div style={{ padding: '48px 24px', textAlign: 'center', border: '1px dashed var(--color-border)', borderRadius: 'var(--radius-card)', background: 'var(--color-surface)', color: 'var(--color-text-secondary)' }}>
+            {lang === 'ar' ? 'جاري تحميل جداول الاختبارات...' : 'Loading exam schedules...'}
+          </div>
+        ) : examSchedulesError ? (
+          <div style={{ padding: '48px 24px', textAlign: 'center', border: '1px dashed var(--color-border)', borderRadius: 'var(--radius-card)', background: 'var(--color-surface)' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '10px' }}>
+              <span style={{ fontWeight: '600', fontSize: '15px', color: 'var(--color-error)' }}>
+                {lang === 'ar' ? 'تعذر تحميل جداول الاختبارات' : 'Failed to load exam schedules'}
+              </span>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => refetchExamSchedules()}>
+                {lang === 'ar' ? 'إعادة المحاولة' : 'Retry'}
+              </button>
+            </div>
+          </div>
+        ) : examSchedules.length > 0 ? (
           <div className="exam-schedules-grid">
             {examSchedules.map(sched => {
               const status = getScheduleStatus(sched.subjects);

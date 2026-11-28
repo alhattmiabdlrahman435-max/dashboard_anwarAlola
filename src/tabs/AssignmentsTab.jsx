@@ -173,7 +173,7 @@ export default function AssignmentsTab() {
   const [modalAssignmentTitle, setModalAssignmentTitle] = useState('');
   const [modalAssignmentContent, setModalAssignmentContent] = useState('');
   const [modalAssignmentDueDate, setModalAssignmentDueDate] = useState('');
-  const [modalAssignmentAttachment, setModalAssignmentAttachment] = useState('');
+  const [modalAssignmentFiles, setModalAssignmentFiles] = useState([]);
 
   // Default subject once loaded
   useEffect(() => {
@@ -283,17 +283,20 @@ export default function AssignmentsTab() {
 
     try {
       const createdDateStr = filterDate || getLocalTodayStr();
-      const res = await api.post('/api/assignments', {
-        class_id: numericClassId || undefined,
-        grade_ar: modalAssignmentGrade,
-        section_ar: modalAssignmentSection,
-        subject_id: numericSubjectId,
-        title: modalAssignmentTitle,
-        content: modalAssignmentContent,
-        due_date: modalAssignmentDueDate,
-        date_created: createdDateStr,
-        attachment_url: modalAssignmentAttachment.trim() || null,
+      const formData = new FormData();
+      if (numericClassId) formData.append('class_id', String(numericClassId));
+      formData.append('grade_ar', modalAssignmentGrade);
+      formData.append('section_ar', modalAssignmentSection);
+      formData.append('subject_id', String(numericSubjectId));
+      formData.append('title', modalAssignmentTitle);
+      formData.append('content', modalAssignmentContent);
+      formData.append('due_date', modalAssignmentDueDate);
+      formData.append('date_created', createdDateStr);
+      (modalAssignmentFiles || []).forEach((file) => {
+        formData.append('attachments[]', file);
       });
+
+      const res = await api.post('/api/assignments', formData);
 
       if (res.success) {
         // Find matching teacher
@@ -314,7 +317,9 @@ export default function AssignmentsTab() {
           content: modalAssignmentContent,
           dateCreated: createdDateStr,
           dueDate: modalAssignmentDueDate,
-          attachments: modalAssignmentAttachment.trim() ? [modalAssignmentAttachment.trim()] : [],
+          attachments: Array.isArray(res.assignment?.attachments)
+            ? res.assignment.attachments
+            : modalAssignmentFiles.map((f) => f.name),
           submissions: students
             .filter(s => s.grade === modalAssignmentGrade && s.section === modalAssignmentSection)
             .map(s => ({ studentId: s.id, studentName: s.name, status: 'notSubmitted', teacherNote: '' }))
@@ -342,7 +347,7 @@ export default function AssignmentsTab() {
         setModalAssignmentTitle('');
         setModalAssignmentContent('');
         setModalAssignmentDueDate('');
-        setModalAssignmentAttachment('');
+        setModalAssignmentFiles([]);
 
         // Trigger simulated SMS warning
         const classStudents = students.filter(s => s.grade === modalAssignmentGrade && s.section === modalAssignmentSection);
@@ -696,7 +701,10 @@ export default function AssignmentsTab() {
                 <p style={{ fontSize: '12px', color: 'var(--color-text-secondary)', marginBottom: '12px', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{assign.content}</p>
                 {assign.attachments && assign.attachments.length > 0 && (
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '12px' }}>
-                    {assign.attachments.map((file, idx) => (
+                    {assign.attachments.map((file, idx) => {
+                      const fileName = typeof file === 'string' ? file.split('/').pop() : (file?.original_name || file?.url?.split('/').pop() || 'مرفق');
+                      const fileUrl = typeof file === 'string' ? (file.startsWith('http') ? file : null) : file?.url;
+                      return (
                       <span 
                         key={idx} 
                         style={{ 
@@ -713,13 +721,15 @@ export default function AssignmentsTab() {
                         }}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setToastMessage(lang === 'ar' ? `جاري تحميل المرفق: ${file}` : `Downloading attachment: ${file}`);
+                          if (fileUrl) window.open(fileUrl, '_blank', 'noreferrer');
+                          setToastMessage(lang === 'ar' ? `جاري تحميل المرفق: ${fileName}` : `Downloading attachment: ${fileName}`);
                           setTimeout(() => setToastMessage(''), 3000);
                         }}
                       >
-                        📎 {file}
+                        📎 {fileName}
                       </span>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
                 {assign.teacherName && (
@@ -733,7 +743,23 @@ export default function AssignmentsTab() {
                     <span>📅 {lang === 'ar' ? 'تاريخ النشر:' : 'Published:'} {formatSentAt(assign.sentAt, lang) || assign.dateCreated}{assign.editedAt ? (lang === 'ar' ? ' · معدَّل' : ' · Edited') : ''}</span>
                     <span>⌛ {t.dueDateLabel}: {assign.dueDate}</span>
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '2px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '2px', gap: '8px', flexWrap: 'wrap' }}>
+                    {(() => {
+                      const st = assign.receiptStatus || 'sent';
+                      const color = st === 'read' ? '#2563eb' : st === 'delivered' ? '#64748b' : '#94a3b8';
+                      const ticks = st === 'sent' ? '✓' : '✓✓';
+                      const txt = st === 'read'
+                        ? (lang === 'ar' ? `تمت القراءة${assign.readCount > 0 ? ` (${assign.readCount})` : ''}` : `Read`)
+                        : st === 'delivered'
+                          ? (lang === 'ar' ? `تم الوصول${assign.deliveredCount > 0 ? ` (${assign.deliveredCount})` : ''}` : `Delivered`)
+                          : (lang === 'ar' ? 'تم الإرسال' : 'Sent');
+                      return (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color, fontWeight: 700, fontSize: '11px' }}>
+                          <span style={{ fontWeight: 900, letterSpacing: '-2px' }}>{ticks}</span>
+                          <span>{txt}</span>
+                        </span>
+                      );
+                    })()}
                     {canAction('assignments', 'delete', assign.class_id || assign.classId) && (
                       <button
                         onClick={(e) => onDeleteAssignmentClick(e, assign.id)}
@@ -887,12 +913,20 @@ export default function AssignmentsTab() {
                   <div style={{ marginBottom: '16px', padding: '10px 14px', backgroundColor: 'var(--color-surface)', borderRadius: '10px', border: '1px solid var(--color-border)' }}>
                     <strong style={{ fontSize: '12px', color: 'var(--color-text-secondary)', display: 'block', marginBottom: '6px' }}>📎 {lang === 'ar' ? 'مرفقات الواجب:' : 'Attachments:'}</strong>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                      {selectedAssign.attachments.map((file, idx) => (
+                      {selectedAssign.attachments.map((file, idx) => {
+                        const fileName = typeof file === 'string' ? file.split('/').pop() : (file?.original_name || file?.url?.split('/').pop() || 'مرفق');
+                        const fileUrl = typeof file === 'string' ? (file.startsWith('http') ? file : null) : file?.url;
+                        return (
                         <button key={idx} className="btn-elevated"
                           style={{ fontSize: '11px', height: '28px', padding: '0 8px', display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}
-                          onClick={() => { setToastMessage(lang === 'ar' ? `جاري تحميل: ${file}` : `Downloading: ${file}`); setTimeout(() => setToastMessage(''), 3000); }}
-                        >📥 {file}</button>
-                      ))}
+                          onClick={() => {
+                            if (fileUrl) window.open(fileUrl, '_blank', 'noreferrer');
+                            setToastMessage(lang === 'ar' ? `جاري تحميل: ${fileName}` : `Downloading: ${fileName}`);
+                            setTimeout(() => setToastMessage(''), 3000);
+                          }}
+                        >📥 {fileName}</button>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -1100,16 +1134,53 @@ export default function AssignmentsTab() {
                   />
                 </div>
 
-                {/* Attachment */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label style={{ fontSize: '12px', fontWeight: 'bold' }}>{lang === 'ar' ? 'مرفقات الواجب (اختياري)' : 'Homework Attachment (Optional)'}</label>
-                  <input 
-                    type="text" 
-                    value={modalAssignmentAttachment} 
-                    onChange={(e) => setModalAssignmentAttachment(e.target.value)}
-                    placeholder={lang === 'ar' ? 'مثال: worksheet.pdf' : 'e.g. worksheet.pdf'}
+                {/* Attachments (Multi-file & image upload) */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <label style={{ fontSize: '12px', fontWeight: 'bold' }}>
+                    {lang === 'ar' ? 'مرفقات الواجب (صور أو ملفات متعددة - اختياري)' : 'Homework Attachments (Images or Files - Optional)'}
+                  </label>
+                  <input
+                    type="file"
+                    multiple
+                    accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip,.rar"
+                    onChange={(e) => {
+                      const picked = Array.from(e.target.files || []);
+                      if (picked.length === 0) return;
+                      setModalAssignmentFiles((prev) => [...prev, ...picked].slice(0, 10));
+                      e.target.value = '';
+                    }}
                     className="text-field"
+                    style={{ padding: '6px 10px', fontSize: '12px' }}
                   />
+                  {modalAssignmentFiles.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '4px' }}>
+                      {modalAssignmentFiles.map((file, idx) => (
+                        <div
+                          key={`${file.name}-${idx}`}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            padding: '4px 8px',
+                            borderRadius: '8px',
+                            border: '1px solid var(--color-border)',
+                            background: 'var(--color-surface)',
+                            fontSize: '11.5px',
+                          }}
+                        >
+                          <span>{file.type?.startsWith('image/') ? '🖼️' : '📄'} {file.name}</span>
+                          <button
+                            type="button"
+                            onClick={() => setModalAssignmentFiles((prev) => prev.filter((_, i) => i !== idx))}
+                            style={{ border: 'none', background: 'transparent', color: '#dc2626', cursor: 'pointer', fontWeight: 800, padding: 0 }}
+                            title={lang === 'ar' ? 'إزالة' : 'Remove'}
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 

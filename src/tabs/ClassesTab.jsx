@@ -72,6 +72,8 @@ export default function ClassesTab() {
   const [classClassificationType, setClassClassificationType] = useState('basic');
   const [classClassificationSheet, setClassClassificationSheet] = useState(true);
   const [classClassificationCert, setClassClassificationCert] = useState(true);
+  const [classClassificationControl, setClassClassificationControl] = useState(true);
+  const [classClassificationParent, setClassClassificationParent] = useState(true);
   const [classClassificationConfirmChecked, setClassClassificationConfirmChecked] = useState(false);
 
   // Print Roster Modal States
@@ -1216,6 +1218,8 @@ export default function ClassesTab() {
                         subject_type: sub.defaultType || 'basic',
                         show_in_grade_sheet: sub.showInGradeSheet !== false,
                         show_in_certificate: sub.showInCertificate !== false,
+                        show_in_control: sub.showInControl !== false,
+                        show_in_parent: sub.showInParent !== false,
                       };
                       return (
                         <div key={sub.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', padding: '4px 6px', borderRadius: '6px', background: isChecked ? '#f8fafc' : 'transparent' }}>
@@ -1232,6 +1236,8 @@ export default function ClassesTab() {
                                       subject_type: sub.defaultType || 'basic',
                                       show_in_grade_sheet: sub.showInGradeSheet !== false,
                                       show_in_certificate: sub.showInCertificate !== false,
+                                      show_in_control: sub.showInControl !== false,
+                                      show_in_parent: sub.showInParent !== false,
                                     },
                                   }));
                                 } else {
@@ -1243,8 +1249,12 @@ export default function ClassesTab() {
                           </label>
                           {isChecked && (
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                              <span style={{ fontSize: '11.5px', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: cfg.subject_type === 'descriptive' ? 'rgba(124,58,237,0.12)' : 'rgba(29,78,216,0.12)', color: cfg.subject_type === 'descriptive' ? '#7c3aed' : '#1d4ed8' }}>
-                                {cfg.subject_type === 'descriptive' ? (lang === 'ar' ? 'تقديرية' : 'Descriptive') : (lang === 'ar' ? 'أساسية' : 'Basic')}
+                              <span style={{ fontSize: '11.5px', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: cfg.subject_type === 'descriptive' ? 'rgba(124,58,237,0.12)' : (cfg.subject_type === 'internal' ? 'rgba(217,119,6,0.12)' : 'rgba(29,78,216,0.12)'), color: cfg.subject_type === 'descriptive' ? '#7c3aed' : (cfg.subject_type === 'internal' ? '#b45309' : '#1d4ed8') }}>
+                                {cfg.subject_type === 'descriptive'
+                                  ? (lang === 'ar' ? 'تقديرية' : 'Descriptive')
+                                  : cfg.subject_type === 'internal'
+                                    ? (lang === 'ar' ? 'داخلية / محجوبة' : 'Internal')
+                                    : (lang === 'ar' ? 'أساسية' : 'Basic')}
                               </span>
                               <button
                                 type="button"
@@ -1256,6 +1266,8 @@ export default function ClassesTab() {
                                   setClassClassificationType(cfg.subject_type || 'basic');
                                   setClassClassificationSheet(cfg.show_in_grade_sheet !== false);
                                   setClassClassificationCert(cfg.show_in_certificate !== false);
+                                  setClassClassificationControl(cfg.show_in_control !== false);
+                                  setClassClassificationParent(cfg.show_in_parent !== false);
                                   setClassClassificationConfirmChecked(false);
                                   setShowClassClassificationModal(true);
                                 }}
@@ -1392,6 +1404,8 @@ export default function ClassesTab() {
                         subject_type: sub.defaultType || 'basic',
                         show_in_grade_sheet: sub.showInGradeSheet !== false,
                         show_in_certificate: sub.showInCertificate !== false,
+                        show_in_control: sub.showInControl !== false,
+                        show_in_parent: sub.showInParent !== false,
                       };
                       return (
                         <div key={sub.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', padding: '4px 6px', borderRadius: '6px', background: isChecked ? '#f8fafc' : 'transparent' }}>
@@ -1408,6 +1422,8 @@ export default function ClassesTab() {
                                       subject_type: sub.defaultType || 'basic',
                                       show_in_grade_sheet: sub.showInGradeSheet !== false,
                                       show_in_certificate: sub.showInCertificate !== false,
+                                      show_in_control: sub.showInControl !== false,
+                                      show_in_parent: sub.showInParent !== false,
                                     },
                                   }));
                                 } else {
@@ -1419,8 +1435,12 @@ export default function ClassesTab() {
                           </label>
                           {isChecked && (
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                              <span style={{ fontSize: '11.5px', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: cfg.subject_type === 'descriptive' ? 'rgba(124,58,237,0.12)' : 'rgba(29,78,216,0.12)', color: cfg.subject_type === 'descriptive' ? '#7c3aed' : '#1d4ed8' }}>
-                                {cfg.subject_type === 'descriptive' ? (lang === 'ar' ? 'تقديرية' : 'Descriptive') : (lang === 'ar' ? 'أساسية' : 'Basic')}
+                              <span style={{ fontSize: '11.5px', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: cfg.subject_type === 'descriptive' ? 'rgba(124,58,237,0.12)' : (cfg.subject_type === 'internal' ? 'rgba(217,119,6,0.12)' : 'rgba(29,78,216,0.12)'), color: cfg.subject_type === 'descriptive' ? '#7c3aed' : (cfg.subject_type === 'internal' ? '#b45309' : '#1d4ed8') }}>
+                                {cfg.subject_type === 'descriptive'
+                                  ? (lang === 'ar' ? 'تقديرية' : 'Descriptive')
+                                  : cfg.subject_type === 'internal'
+                                    ? (lang === 'ar' ? 'داخلية / محجوبة' : 'Internal')
+                                    : (lang === 'ar' ? 'أساسية' : 'Basic')}
                               </span>
                               <button
                                 type="button"
@@ -1432,6 +1452,8 @@ export default function ClassesTab() {
                                   setClassClassificationType(cfg.subject_type || 'basic');
                                   setClassClassificationSheet(cfg.show_in_grade_sheet !== false);
                                   setClassClassificationCert(cfg.show_in_certificate !== false);
+                                  setClassClassificationControl(cfg.show_in_control !== false);
+                                  setClassClassificationParent(cfg.show_in_parent !== false);
                                   setClassClassificationConfirmChecked(false);
                                   setShowClassClassificationModal(true);
                                 }}
@@ -1478,22 +1500,53 @@ export default function ClassesTab() {
 
               <div className="form-group">
                 <label className="form-label">{lang === 'ar' ? 'نوع المادة في هذا الفصل' : 'Subject Type in This Class'}</label>
-                <select className="text-field" value={classClassificationType} onChange={(e) => setClassClassificationType(e.target.value)}>
+                <select
+                  className="text-field"
+                  value={classClassificationType}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setClassClassificationType(val);
+                    if (val === 'internal') {
+                      setClassClassificationControl(false);
+                      setClassClassificationParent(false);
+                      setClassClassificationSheet(false);
+                      setClassClassificationCert(false);
+                    } else {
+                      setClassClassificationControl(val === 'basic');
+                      setClassClassificationParent(true);
+                      setClassClassificationSheet(true);
+                      setClassClassificationCert(true);
+                    }
+                  }}
+                >
                   <option value="basic">{lang === 'ar' ? 'مادة أساسية (اختبار ودرجات رقمية)' : 'Basic'}</option>
                   <option value="descriptive">{lang === 'ar' ? 'مادة تقديرية (تقدير وصفي)' : 'Descriptive'}</option>
+                  <option value="internal">{lang === 'ar' ? 'مادة بدرجات داخلية / محجوبة (بدرجات محفوظة مع تحكم بالإظهار)' : 'Internal / Hidden Numeric'}</option>
                 </select>
               </div>
 
-              {classClassificationType === 'descriptive' && (
-                <div className="form-group" style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', padding: '10px 12px', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-input)' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer' }}>
+              {classClassificationType !== 'basic' && (
+                <div className="form-group" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', padding: '10px 12px', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-input)', background: '#f8fafc' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', cursor: 'pointer' }}>
                     <input type="checkbox" checked={classClassificationSheet} onChange={(e) => setClassClassificationSheet(e.target.checked)} />
-                    {lang === 'ar' ? 'تظهر في كشف الدرجات' : 'Show in Grade Sheet'}
+                    {lang === 'ar' ? 'طباعة في كشف الدرجات' : 'Show in Grade Sheet'}
                   </label>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', cursor: 'pointer' }}>
                     <input type="checkbox" checked={classClassificationCert} onChange={(e) => setClassClassificationCert(e.target.checked)} />
-                    {lang === 'ar' ? 'تظهر في الشهادة' : 'Show in Certificate'}
+                    {lang === 'ar' ? 'طباعة في الشهادة والتقارير' : 'Show in Certificate'}
                   </label>
+                  {classClassificationType === 'internal' && (
+                    <>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', cursor: 'pointer' }}>
+                        <input type="checkbox" checked={classClassificationControl} onChange={(e) => setClassClassificationControl(e.target.checked)} />
+                        {lang === 'ar' ? 'إظهار في الكنترول' : 'Show in Control'}
+                      </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', cursor: 'pointer' }}>
+                        <input type="checkbox" checked={classClassificationParent} onChange={(e) => setClassClassificationParent(e.target.checked)} />
+                        {lang === 'ar' ? 'إرسال وعرض لولي الأمر' : 'Show to Parent'}
+                      </label>
+                    </>
+                  )}
                 </div>
               )}
 
@@ -1515,8 +1568,10 @@ export default function ClassesTab() {
                     ...modalClassSubjectConfigs,
                     [classClassificationTarget]: {
                       subject_type: classClassificationType,
-                      show_in_grade_sheet: classClassificationType === 'descriptive' ? classClassificationSheet : true,
-                      show_in_certificate: classClassificationType === 'descriptive' ? classClassificationCert : true,
+                      show_in_grade_sheet: classClassificationType === 'basic' ? true : classClassificationSheet,
+                      show_in_certificate: classClassificationType === 'basic' ? true : classClassificationCert,
+                      show_in_control: classClassificationType === 'basic' ? true : classClassificationControl,
+                      show_in_parent: classClassificationType === 'basic' ? true : classClassificationParent,
                     },
                   };
                   setIsSaving(true);

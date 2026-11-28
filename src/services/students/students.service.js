@@ -1,8 +1,8 @@
 import { api } from '../api';
 
 export const studentsService = {
-  getStudents: (queryString = '') => {
-    return api.get(`/api/students${queryString}`);
+  getStudents: (queryString = '', options = {}) => {
+    return api.get(`/api/students${queryString}`, options);
   },
   
   createStudent: (payload) => {
