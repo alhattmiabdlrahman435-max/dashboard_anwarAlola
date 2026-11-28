@@ -52,11 +52,87 @@ const resolveInitialMonth = (period) => {
   return 1;
 };
 
+const normalizeArabicText = (text) => {
+  if (!text) return '';
+  return String(text)
+    .replace(/\u0640/g, '')
+    .replace(/[إأآا]/g, 'ا')
+    .replace(/[ىي]/g, 'ي')
+    .replace(/[ةه]/g, 'ه')
+    .replace(/[\u064B-\u065F]/g, '')
+    .replace(/\bعبد\s+/g, 'عبد')
+    .replace(/\bابو\s+/g, 'ابو')
+    .replace(/\s+/g, ' ')
+    .trim();
+};
+
+const parseNumericClassId = (rawId) => {
+  if (rawId === null || rawId === undefined || rawId === '') return null;
+  const cleaned = String(rawId).replace(/^cls-/, '');
+  const n = Number(cleaned);
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+
+const formatClassOptionLabel = (cls) => {
+  if (!cls) return '';
+  return `${cls.grade || cls.grade_ar || ''} - ${cls.section || cls.section_ar || ''}`.trim();
+};
+
+const normalizeClassKey = (label) => {
+  return normalizeArabicText(label)
+    .replace(/الصف/g, '')
+    .replace(/(^|\s)ال/g, '$1')
+    .replace(/[-_\s]+/g, '');
+};
+
+const findMatchingClass = (detectedLabel, allowedClasses = []) => {
+  const target = normalizeClassKey(detectedLabel);
+  if (!target || !Array.isArray(allowedClasses) || allowedClasses.length === 0) return null;
+
+  const exact = allowedClasses.find(c => normalizeClassKey(formatClassOptionLabel(c)) === target);
+  if (exact) return exact;
+
+  // Fallback for minor wording variants like "ثالث ثانوي" vs "الثالث الثانوي"
+  return allowedClasses.find(c => {
+    const k = normalizeClassKey(formatClassOptionLabel(c));
+    return k && (k.includes(target) || target.includes(k));
+  }) || null;
+};
+
+const computeNameSimilarityScore = (excelName, studentName) => {
+  const a = normalizeArabicText(excelName);
+  const b = normalizeArabicText(studentName);
+  if (!a || !b) return 0;
+  if (a === b || a.replace(/\s+/g, '') === b.replace(/\s+/g, '')) return 1000;
+
+  const aParts = a.split(' ').filter(Boolean);
+  const bParts = b.split(' ').filter(Boolean);
+  if (aParts.length === 0 || bParts.length === 0) return 0;
+
+  let score = 0;
+  const aFirstTwo = (aParts[0] || '') + (aParts[1] || '');
+  const bFirstTwo = (bParts[0] || '') + (bParts[1] || '');
+  if (aParts[0] === bParts[0]) score += 45;
+  else if (aFirstTwo === bParts[0] || aParts[0] === bFirstTwo) score += 35;
+
+  const aLast = aParts[aParts.length - 1];
+  const bLast = bParts[bParts.length - 1];
+  if (aLast === bLast) score += 40;
+  else if (b.includes(aLast)) score += 20;
+
+  for (const part of aParts) {
+    if (part.length >= 2 && bParts.includes(part)) score += 12;
+  }
+  return score;
+};
+
 export default function GradeReconciliationWizard({
   isOpen,
   onClose,
   selectedClassId,
   selectedClassName,
+  allowedClasses = [],
+  onClassChange,
   selectedTerm = 'term1',
   selectedPeriod = 'm1',
   lang = 'ar',
@@ -67,6 +143,17 @@ export default function GradeReconciliationWizard({
   const [isLoading, setIsLoading] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+
+  // Target Class State (allows auto-detection & switching from Excel file class label)
+  const [activeClassId, setActiveClassId] = useState(() => parseNumericClassId(selectedClassId));
+  const [autoSwitchedClassNotice, setAutoSwitchedClassNotice] = useState(null);
+
+  const activeClassObj = useMemo(() => {
+    if (!Array.isArray(allowedClasses) || allowedClasses.length === 0) return null;
+    return allowedClasses.find(c => parseNumericClassId(c.id) === Number(activeClassId)) || null;
+  }, [allowedClasses, activeClassId]);
+
+  const activeClassName = activeClassObj ? formatClassOptionLabel(activeClassObj) : selectedClassName;
 
   // Step 1 State: File & Sheet
   const [file, setFile] = useState(null);
@@ -115,13 +202,13 @@ export default function GradeReconciliationWizard({
   // HANDLERS FOR STEP 1: UPLOAD & INSPECT
   // ==========================================
   const handleExportTemplate = async (tplType = 'final') => {
-    if (!selectedClassId) {
+    if (!activeClassId) {
       alert(lang === 'ar' ? 'يرجى تحديد الشعبة أولاً' : 'Please select a class first');
       return;
     }
     try {
       setIsExporting(true);
-      const res = await api.get(`/api/grades/excel/template?class_id=${selectedClassId}&term=${termNumeric}&template_type=${tplType}&month=${targetMonth}`);
+      const res = await api.get(`/api/grades/excel/template?class_id=${activeClassId}&term=${termNumeric}&template_type=${tplType}&month=${targetMonth}`);
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
         alert(errJson.message || (lang === 'ar' ? 'فشل تصدير القالب' : 'Failed to export template'));
@@ -133,8 +220,8 @@ export default function GradeReconciliationWizard({
       const a = document.createElement('a');
       a.href = url;
       a.download = tplType === 'monthly'
-        ? `قالب_محصلة_${targetMonth}_${selectedClassName || 'شعبة'}_فصل_${termNumeric}.xlsx`
-        : `قالب_رصد_درجات_${selectedClassName || 'شعبة'}_فصل_${termNumeric}.xlsx`;
+        ? `قالب_محصلة_${targetMonth}_${activeClassName || 'شعبة'}_فصل_${termNumeric}.xlsx`
+        : `قالب_رصد_درجات_${activeClassName || 'شعبة'}_فصل_${termNumeric}.xlsx`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -164,11 +251,12 @@ export default function GradeReconciliationWizard({
     try {
       setIsLoading(true);
       setErrorMessage('');
+      setAutoSwitchedClassNotice(null);
 
       const formData = new FormData();
       formData.append('file', file);
-      if (selectedClassId) {
-        formData.append('class_id', selectedClassId);
+      if (activeClassId) {
+        formData.append('class_id', activeClassId);
       }
 
       const res = await api.post('/api/grades/excel/inspect', formData);
@@ -184,7 +272,7 @@ export default function GradeReconciliationWizard({
       setSelectedSheet(targetSheet);
 
       // Automatically proceed to fetch mappings for the recommended sheet
-      const mappedOk = await fetchColumnMappings(res.file_token, targetSheet, 'auto');
+      const mappedOk = await fetchColumnMappings(res.file_token, targetSheet, 'auto', activeClassId, true);
       if (mappedOk) {
         setCurrentStep(2);
       }
@@ -199,7 +287,8 @@ export default function GradeReconciliationWizard({
   // ==========================================
   // HANDLERS FOR STEP 2: COLUMN & SUBJECT MAPPING
   // ==========================================
-  const fetchColumnMappings = async (tokenToUse, sheetToUse, overrideType = 'auto') => {
+  const fetchColumnMappings = async (tokenToUse, sheetToUse, overrideType = 'auto', classIdOverride = null, allowAutoClassSwitch = false) => {
+    const effectiveClassId = classIdOverride ?? activeClassId;
     try {
       setIsLoading(true);
       setErrorMessage('');
@@ -207,7 +296,7 @@ export default function GradeReconciliationWizard({
       const res = await api.post('/api/grades/excel/map-columns', {
         file_token: tokenToUse || fileToken,
         sheet_name: sheetToUse || selectedSheet,
-        class_id: selectedClassId,
+        class_id: effectiveClassId,
         term: termNumeric,
         template_type: overrideType
       });
@@ -215,6 +304,45 @@ export default function GradeReconciliationWizard({
       if (!res.success) {
         setErrorMessage(res.message || (lang === 'ar' ? 'فشل استخراج الأعمدة' : 'Failed to map columns'));
         return false;
+      }
+
+      // If Excel explicitly declares a different class (e.g. "ثامن أ") and it matches an allowed class, auto-switch accurately!
+      if (allowAutoClassSwitch && res.detected_class_label && Array.isArray(allowedClasses) && allowedClasses.length > 0) {
+        const matchedCls = findMatchingClass(res.detected_class_label, allowedClasses);
+        const matchedClsId = matchedCls ? parseNumericClassId(matchedCls.id) : null;
+        if (matchedClsId && Number(matchedClsId) !== Number(effectiveClassId)) {
+          const matchedRes = await api.post('/api/grades/excel/map-columns', {
+            file_token: tokenToUse || fileToken,
+            sheet_name: sheetToUse || selectedSheet,
+            class_id: matchedClsId,
+            term: termNumeric,
+            template_type: overrideType
+          });
+          if (matchedRes.success) {
+            setActiveClassId(matchedClsId);
+            onClassChange?.(matchedCls);
+            const clsLabel = formatClassOptionLabel(matchedCls);
+            setAutoSwitchedClassNotice(
+              lang === 'ar'
+                ? `تم التعرف تلقائياً على شعبة الملف (${res.detected_class_label}) وتحويل الاستيراد إلى «${clsLabel}».`
+                : `Auto-matched sheet class (${res.detected_class_label}) to ${clsLabel}.`
+            );
+            setTemplateType(matchedRes.template_type || 'final');
+            setFinalExamMax(matchedRes.final_exam_max || 30);
+            setHeaderRowInfo(matchedRes.header_row);
+            setSubHeaderRowInfo(matchedRes.sub_header_row);
+            setDataStartRowInfo(matchedRes.data_start_row);
+            setNameCol(matchedRes.name_col);
+            setCodeCol(matchedRes.code_col);
+            setIdCol(matchedRes.id_col);
+            setDetectedClassLabel(matchedRes.detected_class_label || null);
+            setDetectedMonthName(matchedRes.detected_month_name || null);
+            setSubjectMappings(matchedRes.mappings || []);
+            setAvailableSubjects(matchedRes.available_subjects || []);
+            setSampleRows(matchedRes.sample_rows || []);
+            return true;
+          }
+        }
       }
 
       setTemplateType(res.template_type || 'final');
@@ -240,16 +368,28 @@ export default function GradeReconciliationWizard({
     }
   };
 
+  const handleTargetClassChange = async (newClassIdVal) => {
+    const nextCid = parseNumericClassId(newClassIdVal);
+    if (!nextCid) return;
+    setActiveClassId(nextCid);
+    setAutoSwitchedClassNotice(null);
+    const clsObj = allowedClasses.find(c => parseNumericClassId(c.id) === nextCid);
+    if (clsObj) onClassChange?.(clsObj);
+    if (fileToken && selectedSheet) {
+      await fetchColumnMappings(fileToken, selectedSheet, templateType || 'auto', nextCid, false);
+    }
+  };
+
   const handleSheetChange = async (newSheet) => {
     setSelectedSheet(newSheet);
     if (fileToken) {
-      await fetchColumnMappings(fileToken, newSheet, 'auto');
+      await fetchColumnMappings(fileToken, newSheet, 'auto', activeClassId, true);
     }
   };
 
   const handleTemplateTypeSwitch = async (nextType) => {
     if (fileToken && selectedSheet) {
-      await fetchColumnMappings(fileToken, selectedSheet, nextType);
+      await fetchColumnMappings(fileToken, selectedSheet, nextType, activeClassId, false);
     } else {
       setTemplateType(nextType);
     }
@@ -287,7 +427,7 @@ export default function GradeReconciliationWizard({
       const res = await api.post('/api/grades/excel/reconcile', {
         file_token: fileToken,
         sheet_name: selectedSheet,
-        class_id: selectedClassId,
+        class_id: activeClassId,
         term: termNumeric,
         template_type: templateType,
         month: templateType === 'monthly' ? targetMonth : 0,
@@ -434,6 +574,25 @@ export default function GradeReconciliationWizard({
     return { total, matched, unmatched, excluded, missing };
   }, [reconciledRows, missingClassStudents]);
 
+  // Map student_id -> number of rows linked to detect duplicates in Step 3 & StudentLinkModal
+  const linkedStudentCounts = useMemo(() => {
+    const counts = {};
+    for (const r of reconciledRows) {
+      const sid = r.matched_student?.id;
+      if (sid && r.is_included) {
+        counts[sid] = (counts[sid] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [reconciledRows]);
+
+  const isDetectedClassMismatched = useMemo(() => {
+    if (!detectedClassLabel || !activeClassName) return false;
+    const k1 = normalizeClassKey(detectedClassLabel);
+    const k2 = normalizeClassKey(activeClassName);
+    return Boolean(k1 && k2 && k1 !== k2 && !k1.includes(k2) && !k2.includes(k1));
+  }, [detectedClassLabel, activeClassName]);
+
   // ==========================================
   // HANDLERS FOR STEP 4: COMMIT
   // ==========================================
@@ -443,7 +602,7 @@ export default function GradeReconciliationWizard({
       setErrorMessage('');
 
       const res = await api.post('/api/grades/excel/commit', {
-        class_id: selectedClassId,
+        class_id: activeClassId,
         term: termNumeric,
         template_type: templateType,
         month: templateType === 'monthly' ? targetMonth : 0,
@@ -460,7 +619,7 @@ export default function GradeReconciliationWizard({
       setCommitStats(res.stats);
       setCurrentStep(5);
       if (onImportSuccess) {
-        onImportSuccess();
+        onImportSuccess(activeClassId);
       }
     } catch (err) {
       console.error(err);
@@ -479,6 +638,7 @@ export default function GradeReconciliationWizard({
     setSubjectMappings([]);
     setReconciledRows([]);
     setMissingClassStudents([]);
+    setAutoSwitchedClassNotice(null);
     setErrorMessage('');
     setCommitStats(null);
   };
@@ -554,7 +714,7 @@ export default function GradeReconciliationWizard({
                   {lang === 'ar' ? 'معالج تسوية ومطابقة درجات الإكسل' : 'Grade Reconciliation & Mapping Wizard'}
                 </h3>
                 <p style={{ margin: '3px 0 0', fontSize: '13px', color: '#64748b' }}>
-                  {selectedClassName} • {termLabel}
+                  {activeClassName} • {termLabel}
                   {currentStep >= 2 && templateType === 'monthly' && ` • ${activeMonthLabel}`}
                 </p>
               </div>
@@ -907,6 +1067,38 @@ export default function GradeReconciliationWizard({
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                  {Array.isArray(allowedClasses) && allowedClasses.length > 0 && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <span style={{ fontSize: '12px', fontWeight: '700', color: '#334155' }}>
+                        {lang === 'ar' ? 'الشعبة:' : 'Class:'}
+                      </span>
+                      <select
+                        value={activeClassId || ''}
+                        onChange={(e) => handleTargetClassChange(e.target.value)}
+                        disabled={isLoading}
+                        style={{
+                          padding: '6px 10px',
+                          borderRadius: '8px',
+                          border: `1px solid ${isDetectedClassMismatched ? '#f59e0b' : '#cbd5e1'}`,
+                          fontSize: '12px',
+                          fontWeight: '700',
+                          backgroundColor: isDetectedClassMismatched ? '#fffbeb' : 'white',
+                          color: '#1e293b',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        {allowedClasses.map(c => {
+                          const cid = parseNumericClassId(c.id);
+                          return (
+                            <option key={cid} value={cid}>
+                              {formatClassOptionLabel(c)}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+                  )}
+
                   {templateType === 'monthly' && (
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <span style={{ fontSize: '12px', fontWeight: '700', color: '#166534' }}>
@@ -956,6 +1148,50 @@ export default function GradeReconciliationWizard({
                   </select>
                 </div>
               </div>
+
+              {autoSwitchedClassNotice && (
+                <div
+                  style={{
+                    padding: '10px 14px',
+                    backgroundColor: '#ecfdf5',
+                    border: '1px solid #6ee7b7',
+                    borderRadius: '10px',
+                    fontSize: '12.5px',
+                    color: '#065f46',
+                    fontWeight: '700',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px'
+                  }}
+                >
+                  <CheckCircle2 size={16} style={{ color: '#059669', flexShrink: 0 }} />
+                  <span>{autoSwitchedClassNotice}</span>
+                </div>
+              )}
+
+              {isDetectedClassMismatched && (
+                <div
+                  style={{
+                    padding: '10px 14px',
+                    backgroundColor: '#fffbeb',
+                    border: '1px solid #fcd34d',
+                    borderRadius: '10px',
+                    fontSize: '12.5px',
+                    color: '#92400e',
+                    fontWeight: '700',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px'
+                  }}
+                >
+                  <AlertTriangle size={16} style={{ color: '#d97706', flexShrink: 0 }} />
+                  <span>
+                    {lang === 'ar'
+                      ? `تنبيه اختلاف الشعبة: الملف يشير إلى «${detectedClassLabel}» بينما الشعبة المختارة حاليًا هي «${activeClassName}» — يرجى اختيار الشعبة الصحيحة من القائمة أعلاه.`
+                      : `Class mismatch: sheet indicates "${detectedClassLabel}" while selected class is "${activeClassName}".`}
+                  </span>
+                </div>
+              )}
 
               {/* Sheet Selector Bar (if multi-sheet) */}
               {availableSheets.length > 1 && (
@@ -1293,6 +1529,31 @@ export default function GradeReconciliationWizard({
                 </div>
               </div>
 
+              {/* Class Mismatch Alert inside Step 3 */}
+              {isDetectedClassMismatched && (
+                <div
+                  style={{
+                    backgroundColor: '#fffbeb',
+                    border: '1px solid #fcd34d',
+                    borderRadius: '12px',
+                    padding: '10px 16px',
+                    fontSize: '12px',
+                    color: '#92400e',
+                    fontWeight: '700',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px'
+                  }}
+                >
+                  <AlertTriangle size={16} style={{ color: '#d97706', flexShrink: 0 }} />
+                  <span>
+                    {lang === 'ar'
+                      ? `الشعبة في الملف («${detectedClassLabel}») لا تطابق الشعبة الحالية («${activeClassName}»). ارجع للخطوة السابقة واختر الشعبة المطابقة لتعمل مطابقة الأسماء تلقائياً.`
+                      : `File class "${detectedClassLabel}" does not match "${activeClassName}". Go back and choose the matching class.`}
+                  </span>
+                </div>
+              )}
+
               {/* Missing Class Students Notice (Students in DB not in sheet) */}
               {missingClassStudents.length > 0 && (
                 <div
@@ -1430,30 +1691,81 @@ export default function GradeReconciliationWizard({
                           {/* Matched System Student */}
                           <td style={{ padding: '8px 14px' }}>
                             {isMatched ? (
-                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                                 <div>
-                                  <div style={{ fontWeight: '700', color: '#047857', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                  <div style={{ fontWeight: '700', color: '#047857', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                                     <UserCheck size={14} />
                                     <span>{row.matched_student.name_ar}</span>
                                   </div>
-                                  <div style={{ fontSize: '10px', color: '#64748b', fontFamily: 'monospace' }}>
-                                    كود: {row.matched_student.student_code}
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginTop: '2px' }}>
+                                    <span style={{ fontSize: '10px', color: '#64748b', fontFamily: 'monospace' }}>
+                                      كود: {row.matched_student.student_code}
+                                    </span>
+                                    {row.match_confidence === 'fuzzy' && (
+                                      <span
+                                        title={lang === 'ar' ? 'تم الربط تلقائياً بالتقارب بين اسم الإكسل والنظام — يمكنك التعديل من زر تغيير' : 'Matched by name similarity'}
+                                        style={{
+                                          fontSize: '10px',
+                                          fontWeight: '700',
+                                          padding: '1px 6px',
+                                          borderRadius: '6px',
+                                          backgroundColor: '#fef3c7',
+                                          color: '#92400e',
+                                          border: '1px solid #fde68a'
+                                        }}
+                                      >
+                                        {lang === 'ar' ? 'تقارب بالاسم' : 'Fuzzy Match'}
+                                      </span>
+                                    )}
+                                    {row.match_confidence === 'manual' && (
+                                      <span
+                                        style={{
+                                          fontSize: '10px',
+                                          fontWeight: '700',
+                                          padding: '1px 6px',
+                                          borderRadius: '6px',
+                                          backgroundColor: '#dbeafe',
+                                          color: '#1e40af',
+                                          border: '1px solid #bfdbfe'
+                                        }}
+                                      >
+                                        {lang === 'ar' ? 'ربط يدوي' : 'Manual'}
+                                      </span>
+                                    )}
+                                    {(linkedStudentCounts[row.matched_student.id] || 0) > 1 && row.is_included && (
+                                      <span
+                                        style={{
+                                          fontSize: '10px',
+                                          fontWeight: '700',
+                                          padding: '1px 6px',
+                                          borderRadius: '6px',
+                                          backgroundColor: '#fee2e2',
+                                          color: '#b91c1c',
+                                          border: '1px solid #fecaca'
+                                        }}
+                                      >
+                                        {lang === 'ar' ? 'مكرر بسطر آخر' : 'Duplicate'}
+                                      </span>
+                                    )}
                                   </div>
                                 </div>
                                 <button
                                   type="button"
                                   onClick={() => setActiveStudentLinkModal(row.row_id)}
+                                  title={lang === 'ar' ? 'تعديل ربط هذا الطالب يدوياً' : 'Edit student link'}
                                   style={{
-                                    padding: '3px 8px',
-                                    backgroundColor: '#f1f5f9',
-                                    border: '1px solid #cbd5e1',
+                                    padding: '4px 9px',
+                                    backgroundColor: row.match_confidence === 'fuzzy' ? '#fffbeb' : '#f1f5f9',
+                                    border: `1px solid ${row.match_confidence === 'fuzzy' ? '#fcd34d' : '#cbd5e1'}`,
                                     borderRadius: '6px',
                                     fontSize: '11px',
-                                    color: '#475569',
-                                    cursor: 'pointer'
+                                    fontWeight: '700',
+                                    color: row.match_confidence === 'fuzzy' ? '#92400e' : '#475569',
+                                    cursor: 'pointer',
+                                    flexShrink: 0
                                   }}
                                 >
-                                  {lang === 'ar' ? 'تغيير' : 'Change'}
+                                  {lang === 'ar' ? 'تعديل الربط' : 'Change'}
                                 </button>
                               </div>
                             ) : (
@@ -2034,6 +2346,7 @@ export default function GradeReconciliationWizard({
             onClose={() => setActiveStudentLinkModal(null)}
             allStudents={allClassStudents}
             currentMatchedId={reconciledRows.find(r => r.row_id === activeStudentLinkModal)?.matched_student?.id}
+            linkedCounts={linkedStudentCounts}
             excelName={reconciledRows.find(r => r.row_id === activeStudentLinkModal)?.excel_name}
             onSelect={(student) => linkStudentToRow(activeStudentLinkModal, student)}
             lang={lang}
@@ -2044,17 +2357,30 @@ export default function GradeReconciliationWizard({
   );
 }
 
-// Sub-component: Searchable Student Link Modal
-function StudentLinkModal({ isOpen, onClose, allStudents, currentMatchedId, excelName, onSelect, lang }) {
+// Sub-component: Searchable Student Link Modal (with Arabic normalization + closest-name ranking)
+function StudentLinkModal({ isOpen, onClose, allStudents, currentMatchedId, linkedCounts = {}, excelName, onSelect, lang }) {
   const [search, setSearch] = useState('');
 
   if (!isOpen) return null;
 
-  const filtered = allStudents.filter(s => {
-    if (!search.trim()) return true;
-    const q = search.toLowerCase().trim();
-    return (s.name_ar || '').toLowerCase().includes(q) || (s.student_code || '').toLowerCase().includes(q);
-  });
+  const normalizedQuery = normalizeArabicText(search).toLowerCase();
+
+  const ranked = allStudents
+    .map(s => ({
+      student: s,
+      simScore: computeNameSimilarityScore(excelName, s.name_ar)
+    }))
+    .filter(({ student: s }) => {
+      if (!normalizedQuery) return true;
+      const normName = normalizeArabicText(s.name_ar || '').toLowerCase();
+      const code = (s.student_code || '').toLowerCase();
+      return normName.includes(normalizedQuery) || code.includes(normalizedQuery);
+    })
+    .sort((a, b) => {
+      if (a.student.id === currentMatchedId) return -1;
+      if (b.student.id === currentMatchedId) return 1;
+      return b.simScore - a.simScore;
+    });
 
   return (
     <div
@@ -2075,7 +2401,7 @@ function StudentLinkModal({ isOpen, onClose, allStudents, currentMatchedId, exce
           backgroundColor: 'white',
           borderRadius: '18px',
           width: '100%',
-          maxWidth: '480px',
+          maxWidth: '500px',
           maxHeight: '80vh',
           display: 'flex',
           flexDirection: 'column',
@@ -2087,7 +2413,7 @@ function StudentLinkModal({ isOpen, onClose, allStudents, currentMatchedId, exce
         <div style={{ padding: '16px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div>
             <h4 style={{ margin: 0, fontSize: '15px', fontWeight: '800' }}>
-              {lang === 'ar' ? 'ربط الطالب مع النظام' : 'Link Student'}
+              {lang === 'ar' ? 'ربط / تعديل ربط الطالب مع النظام' : 'Link / Edit Student'}
             </h4>
             <p style={{ margin: '2px 0 0', fontSize: '12px', color: '#64748b' }}>
               {lang === 'ar' ? `الاسم في الكشف: "${excelName}"` : `Sheet name: "${excelName}"`}
@@ -2120,13 +2446,15 @@ function StudentLinkModal({ isOpen, onClose, allStudents, currentMatchedId, exce
         </div>
 
         <div style={{ padding: '8px', overflowY: 'auto', flex: 1, maxHeight: '350px' }}>
-          {filtered.length === 0 ? (
+          {ranked.length === 0 ? (
             <div style={{ padding: '24px', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>
               {lang === 'ar' ? 'لم يتم العثور على طالب بهذا الاسم' : 'No student found'}
             </div>
           ) : (
-            filtered.map(s => {
+            ranked.map(({ student: s, simScore }, idx) => {
               const isSelected = s.id === currentMatchedId;
+              const usedElsewhere = !isSelected && (linkedCounts[s.id] || 0) > 0;
+              const isBestSuggestion = !normalizedQuery && !isSelected && idx === 0 && simScore >= 50;
               return (
                 <div
                   key={s.id}
@@ -2134,17 +2462,18 @@ function StudentLinkModal({ isOpen, onClose, allStudents, currentMatchedId, exce
                   style={{
                     padding: '10px 14px',
                     borderRadius: '8px',
-                    backgroundColor: isSelected ? '#f0fdf4' : 'transparent',
-                    border: `1px solid ${isSelected ? '#bbf7d0' : 'transparent'}`,
+                    backgroundColor: isSelected ? '#f0fdf4' : (isBestSuggestion ? '#fffbeb' : 'transparent'),
+                    border: `1px solid ${isSelected ? '#bbf7d0' : (isBestSuggestion ? '#fde68a' : 'transparent')}`,
                     cursor: 'pointer',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
+                    gap: '8px',
                     marginBottom: '4px',
                     transition: 'all 0.15s'
                   }}
                   onMouseEnter={(e) => { if (!isSelected) e.currentTarget.style.backgroundColor = '#f8fafc'; }}
-                  onMouseLeave={(e) => { if (!isSelected) e.currentTarget.style.backgroundColor = 'transparent'; }}
+                  onMouseLeave={(e) => { if (!isSelected) e.currentTarget.style.backgroundColor = isBestSuggestion ? '#fffbeb' : 'transparent'; }}
                 >
                   <div>
                     <div style={{ fontWeight: '700', fontSize: '13px', color: isSelected ? '#166534' : '#1e293b' }}>
@@ -2154,11 +2483,23 @@ function StudentLinkModal({ isOpen, onClose, allStudents, currentMatchedId, exce
                       كود: {s.student_code} • ID: {s.id}
                     </div>
                   </div>
-                  {isSelected && (
-                    <span style={{ fontSize: '11px', fontWeight: '700', color: '#16a34a' }}>
-                      ✓ {lang === 'ar' ? 'مرتبط حالياً' : 'Current'}
-                    </span>
-                  )}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                    {isBestSuggestion && (
+                      <span style={{ fontSize: '10px', fontWeight: '700', color: '#92400e', backgroundColor: '#fef3c7', padding: '2px 7px', borderRadius: '6px' }}>
+                        {lang === 'ar' ? 'الأقرب للاسم' : 'Closest'}
+                      </span>
+                    )}
+                    {usedElsewhere && (
+                      <span style={{ fontSize: '10px', fontWeight: '700', color: '#b91c1c', backgroundColor: '#fee2e2', padding: '2px 7px', borderRadius: '6px' }}>
+                        {lang === 'ar' ? 'مرتبط بسطر آخر' : 'Already Linked'}
+                      </span>
+                    )}
+                    {isSelected && (
+                      <span style={{ fontSize: '11px', fontWeight: '700', color: '#16a34a' }}>
+                        ✓ {lang === 'ar' ? 'مرتبط حالياً' : 'Current'}
+                      </span>
+                    )}
+                  </div>
                 </div>
               );
             })

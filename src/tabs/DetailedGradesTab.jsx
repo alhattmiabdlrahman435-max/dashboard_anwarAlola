@@ -1078,6 +1078,12 @@ export default function DetailedGradesTab() {
           onClose={() => setShowExcelModal(false)}
           selectedClassId={selectedClassId}
           selectedClassName={selectedClassObj ? `${selectedClassObj.grade || selectedClassObj.grade_ar || ''} - ${selectedClassObj.section || selectedClassObj.section_ar || ''}` : selectedClass}
+          allowedClasses={classes}
+          onClassChange={(clsObj) => {
+            if (!clsObj) return;
+            const label = `${clsObj.grade || clsObj.grade_ar || ''} - ${clsObj.section || clsObj.section_ar || ''}`.trim();
+            if (label) setSelectedClass(label);
+          }}
           selectedTerm={selectedGradeTerm}
           selectedPeriod={
             viewMode === 'month' || viewMode === 'monthlySheet'
@@ -1085,9 +1091,10 @@ export default function DetailedGradesTab() {
               : (['m1', 'm2', 'm3'].includes(classPeriod) ? classPeriod : 'final')
           }
           lang={lang}
-          onImportSuccess={() => {
-            if (selectedClassId) {
-              fetchClassGrades(selectedClassId, true);
+          onImportSuccess={(importedClassId) => {
+            const targetCid = importedClassId || selectedClassId;
+            if (targetCid) {
+              fetchClassGrades(targetCid, true);
             }
             setToastMessage(lang === 'ar' ? 'تم استيراد وحفظ الدرجات بنجاح وتحديث العرض' : 'Grades successfully imported and updated');
           }}

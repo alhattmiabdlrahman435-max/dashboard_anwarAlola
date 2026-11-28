@@ -505,4 +505,149 @@ class MonthlyExcelImportTest extends TestCase
 
         @unlink($path);
     }
+
+    public function test_detects_name_col_from_row1_when_row3_col_b_is_blank_and_preserves_quran_subject(): void
+    {
+        $admin = $this->createAdmin();
+        Sanctum::actingAs($admin);
+
+        [$year, $cls, $subjects] = $this->seedClassAndSubjects();
+
+        $parent = User::create([
+            'name' => 'Parent 2',
+            'username' => 'parent_match_' . uniqid(),
+            'password' => bcrypt('password'),
+            'role' => 'parent',
+            'is_active' => true,
+        ]);
+
+        // Test compound-name spacing + 3-word prefix collision disambiguation
+        $ayaWrong = Student::create([
+            'student_code' => 'M001',
+            'name_ar' => 'اية محمد حسن العمراني',
+            'class_id' => $cls->id,
+            'parent_id' => $parent->id,
+            'tuition_fee' => 1000,
+            'is_active' => true,
+        ]);
+        $ayaRight = Student::create([
+            'student_code' => 'M002',
+            'name_ar' => 'اية محمد حسن عبدالله الاشول',
+            'class_id' => $cls->id,
+            'parent_id' => $parent->id,
+            'tuition_fee' => 1000,
+            'is_active' => true,
+        ]);
+        $compoundStudent = Student::create([
+            'student_code' => 'M003',
+            'name_ar' => 'اميرعادل محمد محمد حسين الجرب',
+            'class_id' => $cls->id,
+            'parent_id' => $parent->id,
+            'tuition_fee' => 1000,
+            'is_active' => true,
+        ]);
+        foreach ([$ayaWrong, $ayaRight, $compoundStudent] as $st) {
+            StudentEnrollment::create([
+                'academic_year_id' => $year->id,
+                'student_id' => $st->id,
+                'class_id' => $cls->id,
+            ]);
+        }
+
+        // Build sheet matching real school files (`تعديل الثامن أ.xlsx`):
+        // Row 1 has B1='الاسم', C1='الماددة'; Row 2 has components; Row 3 has A3='م' & subjects C3:G3='قرآن كريم' with B3 EMPTY!
+        $spreadsheet = new Spreadsheet();
+        $sheet = $spreadsheet->getActiveSheet();
+        $sheet->setTitle('بيانات');
+        $sheet->setCellValue('B1', 'الاسم');
+        $sheet->setCellValue('C1', 'الماددة');
+        $sheet->setCellValue('A3', 'م');
+
+        $excelSubjects = ['قرآن كريم', 'اسلامية', 'عربي', 'انجليزي', 'رياضيات', 'علوم', 'اجتماعيات'];
+        $subHeaders = ['الواجب', 'المواظبة', 'السلوك', 'الشفهي', 'التحريري'];
+        $col = 3;
+        foreach ($excelSubjects as $subName) {
+            $startL = Coordinate::stringFromColumnIndex($col);
+            $endL = Coordinate::stringFromColumnIndex($col + 4);
+            $sheet->mergeCells("{$startL}3:{$endL}3");
+            $sheet->setCellValue("{$startL}3", $subName);
+            foreach ($subHeaders as $i => $sh) {
+                $cl = Coordinate::stringFromColumnIndex($col + $i);
+                $sheet->setCellValue("{$cl}2", $sh);
+            }
+            $col += 5;
+        }
+        $sheet->setCellValue('AL3', 'الصف');
+        $sheet->setCellValue('AM3', 'الشهر');
+
+        $sheet->setCellValue('A4', 1);
+        $sheet->setCellValue('B4', 'أية محمد حسن الاشول');
+        $sheet->setCellValue('C4', 15);
+        $sheet->setCellValue('D4', 15);
+        $sheet->setCellValue('E4', 10);
+        $sheet->setCellValue('F4', 10);
+        $sheet->setCellValue('G4', 42);
+        $sheet->setCellValue('H4', 14);
+        $sheet->setCellValue('AL4', 'ثامن أ');
+        $sheet->setCellValue('AM4', 'نوفمبر');
+
+        $sheet->setCellValue('A5', 2);
+        $sheet->setCellValue('B5', 'أمير عادل محمد محمد الجرب');
+        $sheet->setCellValue('C5', 15);
+        $sheet->setCellValue('G5', 50);
+        $sheet->setCellValue('AL5', 'ثامن أ');
+        $sheet->setCellValue('AM5', 'نوفمبر');
+
+        $path = sys_get_temp_dir() . '/test_real_school_layout_' . uniqid() . '.xlsx';
+        (new Xlsx($spreadsheet))->save($path);
+        $uploaded = new UploadedFile($path, 'تعديل الثامن أ.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', null, true);
+
+        $inspectRes = $this->post('/api/grades/excel/inspect', ['file' => $uploaded, 'class_id' => $cls->id])->assertOk();
+        $token = $inspectRes->json('file_token');
+
+        $mapRes = $this->postJson('/api/grades/excel/map-columns', [
+            'file_token' => $token,
+            'sheet_name' => 'بيانات',
+            'class_id' => $cls->id,
+            'term' => 1,
+        ]);
+        $mapRes->assertOk()
+            ->assertJsonPath('template_type', 'monthly')
+            ->assertJsonPath('name_col', 2);
+
+        $mappings = $mapRes->json('mappings');
+        $this->assertCount(7, $mappings);
+        $quranMapping = collect($mappings)->firstWhere('header_text', 'قرآن كريم');
+        $this->assertNotNull($quranMapping);
+        $this->assertEquals($subjects['quran']->id, $quranMapping['subject_id']);
+        $this->assertEquals(3, $quranMapping['homework_col']);
+
+        $reconRes = $this->postJson('/api/grades/excel/reconcile', [
+            'file_token' => $token,
+            'sheet_name' => 'بيانات',
+            'class_id' => $cls->id,
+            'term' => 1,
+            'template_type' => 'monthly',
+            'month' => 1,
+            'mappings' => $mappings,
+            'name_col' => $mapRes->json('name_col'),
+            'code_col' => $mapRes->json('code_col'),
+            'id_col' => $mapRes->json('id_col'),
+            'header_row' => $mapRes->json('header_row'),
+            'sub_header_row' => $mapRes->json('sub_header_row'),
+            'data_start_row' => $mapRes->json('data_start_row'),
+        ])->assertOk()
+          ->assertJsonPath('summary.total_rows', 2)
+          ->assertJsonPath('summary.matched_count', 2);
+
+        $rows = $reconRes->json('rows');
+        $ayaRow = collect($rows)->firstWhere('excel_name', 'أية محمد حسن الاشول');
+        $this->assertEquals($ayaRight->id, $ayaRow['matched_student']['id']);
+        $this->assertEquals(92.0, $ayaRow['grades'][(string) $subjects['quran']->id]['total']);
+
+        $amirRow = collect($rows)->firstWhere('excel_name', 'أمير عادل محمد محمد الجرب');
+        $this->assertEquals($compoundStudent->id, $amirRow['matched_student']['id']);
+
+        @unlink($path);
+    }
 }

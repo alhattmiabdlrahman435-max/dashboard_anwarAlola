@@ -59,10 +59,9 @@ class GradeExcelController extends Controller implements HasMiddleware
         $text = preg_replace('/[ىي]/u', 'ي', $text);
         $text = preg_replace('/[ةه]/u', 'ه', $text);
         $text = preg_replace('/[\x{064B}-\x{065F}]/u', '', $text); // tashkeel
-        // Compound name spacing normalization
-        $text = str_replace('عبد الرحمن', 'عبدالرحمن', $text);
-        $text = str_replace('عبد الله', 'عبدالله', $text);
-        $text = str_replace('ابو بكر', 'ابوبكر', $text);
+        // Compound name spacing normalization (all عبد + name / ابو + name forms)
+        $text = preg_replace('/\bعبد\s+/u', 'عبد', $text);
+        $text = preg_replace('/\bابو\s+/u', 'ابو', $text);
         $text = str_replace('ايلين', 'الين', $text);
         $text = preg_replace('/\s+/u', ' ', $text);
         return trim($text);
@@ -313,6 +312,111 @@ class GradeExcelController extends Controller implements HasMiddleware
     }
 
     /**
+     * Match a normalized Arabic student name against class students using scored ranking
+     * so compound spacing and 3-word prefix collisions resolve to the true best match.
+     *
+     * @return array{0: ?Student, 1: string}
+     */
+    private function matchStudentByName(string $normRawName, array $studentsByNormName): array
+    {
+        if ($normRawName === '') {
+            return [null, 'none'];
+        }
+
+        if (isset($studentsByNormName[$normRawName])) {
+            return [$studentsByNormName[$normRawName], 'high'];
+        }
+
+        $inputNoSpace = str_replace(' ', '', $normRawName);
+        foreach ($studentsByNormName as $dbNorm => $dbStud) {
+            if (str_replace(' ', '', $dbNorm) === $inputNoSpace) {
+                return [$dbStud, 'high'];
+            }
+        }
+
+        $inputParts = array_values(array_filter(explode(' ', $normRawName)));
+        if (count($inputParts) < 2) {
+            return [null, 'none'];
+        }
+
+        $firstWord = $inputParts[0];
+        $firstTwoJoined = $inputParts[0] . $inputParts[1];
+        $lastWord = end($inputParts);
+
+        $bestStudent = null;
+        $bestScore = 0;
+
+        foreach ($studentsByNormName as $dbNorm => $dbStud) {
+            $dbParts = array_values(array_filter(explode(' ', $dbNorm)));
+            if (count($dbParts) < 2) {
+                continue;
+            }
+
+            $dbFirst = $dbParts[0];
+            $dbFirstTwoJoined = $dbParts[0] . $dbParts[1];
+            $dbLast = end($dbParts);
+
+            // Tolerate missing/extra space in compound first names (e.g. بدرالدين vs بدر الدين, اميرعادل vs أمير عادل)
+            $firstMatches = ($firstWord === $dbFirst)
+                || ($firstTwoJoined === $dbFirst)
+                || ($firstWord === $dbFirstTwoJoined);
+
+            if (!$firstMatches) {
+                continue;
+            }
+
+            $lastExact = ($lastWord === $dbLast);
+            $lastContained = !$lastExact && str_contains($dbNorm, $lastWord);
+
+            // Count ordered matching tokens between Excel name and DB name
+            $orderedMatches = 0;
+            $dbIdx = 0;
+            $dbCount = count($dbParts);
+            foreach ($inputParts as $part) {
+                for ($j = $dbIdx; $j < $dbCount; $j++) {
+                    if ($part === $dbParts[$j]) {
+                        $orderedMatches++;
+                        $dbIdx = $j + 1;
+                        break;
+                    }
+                }
+            }
+
+            $prefixThreeMatch = (
+                count($inputParts) >= 3 && count($dbParts) >= 3 &&
+                $inputParts[0] === $dbParts[0] &&
+                $inputParts[1] === $dbParts[1] &&
+                $inputParts[2] === $dbParts[2]
+            );
+
+            if (!$lastExact && !$lastContained && !$prefixThreeMatch) {
+                continue;
+            }
+
+            $score = 0;
+            if ($lastExact) {
+                $score += 120;
+            } elseif ($lastContained) {
+                $score += 70;
+            }
+            if ($prefixThreeMatch) {
+                $score += 35;
+            }
+            $score += ($orderedMatches * 15);
+            if ($firstWord === $dbFirst) {
+                $score += 10;
+            }
+
+            if ($score > $bestScore) {
+                $bestScore = $score;
+                $bestStudent = $dbStud;
+            }
+        }
+
+        return $bestStudent ? [$bestStudent, 'fuzzy'] : [null, 'none'];
+    }
+
+    /**
      * Identify student ID/Code/Name and optional Class/Month metadata columns
      */
     private function identifyMetaColumns($sheet, int $headerRow, int $subHeaderRow, int $highestCol, int $dataStartRow): array
@@ -323,7 +427,13 @@ class GradeExcelController extends Controller implements HasMiddleware
         $classCol = null;
         $monthCol = null;
 
-        $rowsToCheck = array_values(array_unique(array_filter([$headerRow, $subHeaderRow, max(1, $headerRow - 1)])));
+        // Scan headerRow, subHeaderRow, and ALL banner rows above them down to row 1
+        // (Many school templates put "الاسم" in B1 and leave B3 empty above subject headers)
+        $rowsToCheck = [$headerRow, $subHeaderRow];
+        for ($r = max(1, min($headerRow, $subHeaderRow)) - 1; $r >= 1; $r--) {
+            $rowsToCheck[] = $r;
+        }
+        $rowsToCheck = array_values(array_unique(array_filter($rowsToCheck)));
 
         foreach ($rowsToCheck as $r) {
             for ($c = 1; $c <= $highestCol; $c++) {
@@ -338,12 +448,36 @@ class GradeExcelController extends Controller implements HasMiddleware
                     $codeCol = $c;
                 } elseif (!$codeCol && str_contains($val, 'رقم الجلوس')) {
                     $codeCol = $c;
-                } elseif (!$nameCol && ((str_contains($val, 'اسم') && !str_contains($val, 'اسم الشهر')) || str_contains($rawLower, 'student') || $rawLower === 'name')) {
+                } elseif (!$nameCol && ((str_contains($val, 'اسم') && !str_contains($val, 'اسم الشهر') && !str_contains($val, 'مدرس')) || str_contains($rawLower, 'student') || $rawLower === 'name')) {
                     $nameCol = $c;
                 } elseif (!$classCol && in_array($val, ['الصف', 'الفصل', 'الشعبه', 'الصف والشعبه'], true)) {
                     $classCol = $c;
                 } elseif (!$monthCol && in_array($val, ['الشهر', 'اسم الشهر'], true)) {
                     $monthCol = $c;
+                }
+            }
+        }
+
+        // If header cells omit the "الاسم" label, infer the name column from actual Arabic text in data rows
+        if (!$nameCol) {
+            $knownMeta = array_filter([$idCol, $codeCol, $classCol, $monthCol]);
+            $highestRow = $sheet->getHighestRow();
+            $probeLimit = min($dataStartRow + 5, $highestRow);
+            for ($c = 1; $c <= min(10, $highestCol); $c++) {
+                if (in_array($c, $knownMeta, true)) continue;
+                $subHdr = trim((string) $sheet->getCell([$c, $subHeaderRow])->getValue());
+                if ($this->matchMonthlyComponent($subHdr) !== null) continue;
+
+                $textHits = 0;
+                for ($r = $dataStartRow; $r <= $probeLimit; $r++) {
+                    $sample = trim((string) $this->readCellValue($sheet, $c, $r));
+                    if ($sample !== '' && !is_numeric($sample) && preg_match('/\p{Arabic}{3,}/u', $sample)) {
+                        $textHits++;
+                    }
+                }
+                if ($textHits >= 2) {
+                    $nameCol = $c;
+                    break;
                 }
             }
         }
@@ -1190,25 +1324,7 @@ class GradeExcelController extends Controller implements HasMiddleware
                 $student = $studentsByCode[$rawCode];
             } elseif ($rawName !== '') {
                 $normName = $this->normalizeArabic($rawName);
-                if (isset($studentsByNormName[$normName])) {
-                    $student = $studentsByNormName[$normName];
-                } else {
-                    // Try robust fuzzy matching across words
-                    $inputParts = array_filter(explode(' ', $normName));
-                    if (count($inputParts) >= 2) {
-                        $firstWord = reset($inputParts);
-                        $lastWord = end($inputParts);
-                        foreach ($studentsByNormName as $dbNorm => $dbStud) {
-                            $dbParts = array_filter(explode(' ', $dbNorm));
-                            $dbFirst = reset($dbParts);
-                            $dbLast = end($dbParts);
-                            if ($firstWord === $dbFirst && ($lastWord === $dbLast || str_contains($dbNorm, $lastWord))) {
-                                $student = $dbStud;
-                                break;
-                            }
-                        }
-                    }
-                }
+                [$student] = $this->matchStudentByName($normName, $studentsByNormName);
             }
 
             if (!$student) {
@@ -1979,37 +2095,7 @@ class GradeExcelController extends Controller implements HasMiddleware
                 $matchedStudent = $studentsByCode[$rawCode];
                 $confidence = 'exact';
             } elseif ($rawName !== '') {
-                if (isset($studentsByNormName[$normRawName])) {
-                    $matchedStudent = $studentsByNormName[$normRawName];
-                    $confidence = 'high';
-                } else {
-                    $inputParts = array_values(array_filter(explode(' ', $normRawName)));
-                    if (count($inputParts) >= 2) {
-                        $firstWord = $inputParts[0];
-                        $lastWord = end($inputParts);
-                        foreach ($studentsByNormName as $dbNorm => $dbStud) {
-                            $dbParts = array_values(array_filter(explode(' ', $dbNorm)));
-                            if (empty($dbParts)) continue;
-                            $dbFirst = $dbParts[0];
-                            $dbLast = end($dbParts);
-                            if ($firstWord === $dbFirst && ($lastWord === $dbLast || str_contains($dbNorm, $lastWord))) {
-                                $matchedStudent = $dbStud;
-                                $confidence = 'fuzzy';
-                                break;
-                            }
-                            if (
-                                count($inputParts) >= 3 && count($dbParts) >= 3 &&
-                                $inputParts[0] === $dbParts[0] &&
-                                $inputParts[1] === $dbParts[1] &&
-                                $inputParts[2] === $dbParts[2]
-                            ) {
-                                $matchedStudent = $dbStud;
-                                $confidence = 'fuzzy';
-                                break;
-                            }
-                        }
-                    }
-                }
+                [$matchedStudent, $confidence] = $this->matchStudentByName($normRawName, $studentsByNormName);
             }
 
             // Only if NOT matched, check if it's a footer row or repeated header
