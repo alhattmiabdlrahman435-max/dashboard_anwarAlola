@@ -175,7 +175,7 @@ class FinanceController extends Controller implements HasMiddleware
             'student_id' => 'required|integer',
             'amount' => 'required|numeric|min:1',
             'payment_date' => 'required|date',
-            'reference_no' => 'nullable|string',
+            'reference_no' => 'nullable|string|max:64|unique:payments,reference_no',
         ]);
 
         $student = Student::findOrFail($request->student_id);

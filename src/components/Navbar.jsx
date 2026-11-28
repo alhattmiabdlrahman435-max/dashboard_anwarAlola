@@ -5,7 +5,7 @@ import { useAuth } from '../contexts/Auth/useAuth';
 import { useAcademicYear } from '../contexts/AcademicYear/AcademicYearContext';
 import { useNotifications } from '../contexts/Notifications/useNotifications';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Menu, Globe, Sun, Moon, Bell, Mail, Settings, LogOut, Pin, Calendar, Plus, Check, Archive, X, GraduationCap, Lock, Unlock, BarChart3, History, Wallet } from 'lucide-react';
+import { Menu, Globe, Sun, Moon, Bell, Mail, Settings, LogOut, Pin, Calendar, Plus, Check, Archive, X, GraduationCap, Lock, Unlock, BarChart3, History, Wallet, Edit3 } from 'lucide-react';
 import InstallAppButton from './InstallAppButton';
 import AcademicYearPromotionModal from './AcademicYearPromotionModal';
 import AcademicYearCompareModal from './AcademicYearCompareModal';
@@ -40,9 +40,11 @@ export default function Navbar() {
     isViewingArchive,
     switchAcademicYear,
     createAcademicYear,
+    updateAcademicYear,
     setCurrentAcademicYear,
     closeAcademicYear,
     reopenAcademicYear,
+    fetchAcademicYears,
   } = useAcademicYear();
 
   const [showYearDropdown, setShowYearDropdown] = useState(false);
@@ -70,6 +72,7 @@ export default function Navbar() {
     };
   }, [showYearDropdown]);
   const [showNewYearModal, setShowNewYearModal] = useState(false);
+  const [editingYear, setEditingYear] = useState(null);
   const [showPromotionModal, setShowPromotionModal] = useState(false);
   const [showCompareModal, setShowCompareModal] = useState(false);
   const [closeReopenState, setCloseReopenState] = useState(null); // { mode: 'close' | 'reopen', year }
@@ -80,6 +83,7 @@ export default function Navbar() {
   const [savingYear, setSavingYear] = useState(false);
 
   const canCreateYear = canGovernanceAction(currentUser, 'academicYears', 'create');
+  const canUpdateYear = canGovernanceAction(currentUser, 'academicYears', 'update');
   const canSetCurrentYear = canGovernanceAction(currentUser, 'academicYears', 'set_current');
   const canCloseYear = canGovernanceAction(currentUser, 'academicYears', 'close');
   const canReopenYear = canGovernanceAction(currentUser, 'academicYears', 'reopen');
@@ -98,23 +102,76 @@ export default function Navbar() {
     is_current: false,
   });
 
+  const openNewYearModal = () => {
+    setEditingYear(null);
+    setNewYearForm({ name: '', hijri_year: '', start_date: '', end_date: '', is_current: false });
+    setShowNewYearModal(true);
+  };
+
+  const openEditYearModal = (yr) => {
+    if (!yr || yr.status === 'archived') return;
+    setEditingYear(yr);
+    setNewYearForm({
+      name: yr.name || '',
+      hijri_year: yr.hijri_year || '',
+      start_date: yr.start_date ? String(yr.start_date).slice(0, 10) : '',
+      end_date: yr.end_date ? String(yr.end_date).slice(0, 10) : '',
+      is_current: Boolean(yr.is_current),
+    });
+    setShowYearDropdown(false);
+    setShowNewYearModal(true);
+  };
+
+  const closeYearModal = () => {
+    setShowNewYearModal(false);
+    setEditingYear(null);
+  };
+
   const handleCreateYearSubmit = async (e) => {
     e.preventDefault();
     if (!newYearForm.name.trim() || !newYearForm.start_date || !newYearForm.end_date) return;
     setSavingYear(true);
     try {
-      await createAcademicYear({
-        name: newYearForm.name.trim(),
-        hijri_year: newYearForm.hijri_year.trim() || null,
-        start_date: newYearForm.start_date,
-        end_date: newYearForm.end_date,
-        is_current: Boolean(newYearForm.is_current),
-      });
-      setToastMessage?.(lang === 'ar' ? `تم إنشاء العام الدراسي ${newYearForm.name} بنجاح` : `Academic year ${newYearForm.name} created`);
-      setShowNewYearModal(false);
-      setNewYearForm({ name: '', hijri_year: '', start_date: '', end_date: '', is_current: false });
+      if (editingYear) {
+        const diffPayload = {};
+        const trimmedName = newYearForm.name.trim();
+        const trimmedHijri = newYearForm.hijri_year.trim() || null;
+        const origHijri = editingYear.hijri_year ? String(editingYear.hijri_year).trim() : null;
+        const origStart = editingYear.start_date ? String(editingYear.start_date).slice(0, 10) : '';
+        const origEnd = editingYear.end_date ? String(editingYear.end_date).slice(0, 10) : '';
+
+        if (trimmedName !== editingYear.name) diffPayload.name = trimmedName;
+        if (trimmedHijri !== origHijri) diffPayload.hijri_year = trimmedHijri;
+        if (newYearForm.start_date !== origStart) diffPayload.start_date = newYearForm.start_date;
+        if (newYearForm.end_date !== origEnd) diffPayload.end_date = newYearForm.end_date;
+
+        if (Object.keys(diffPayload).length === 0) {
+          closeYearModal();
+          return;
+        }
+
+        await updateAcademicYear(editingYear.id, diffPayload);
+        setToastMessage?.(lang === 'ar' ? `تم تحديث بيانات العام الدراسي ${trimmedName} بنجاح` : `Academic year ${trimmedName} updated`);
+        closeYearModal();
+      } else {
+        await createAcademicYear({
+          name: newYearForm.name.trim(),
+          hijri_year: newYearForm.hijri_year.trim() || null,
+          start_date: newYearForm.start_date,
+          end_date: newYearForm.end_date,
+          is_current: Boolean(newYearForm.is_current),
+        });
+        setToastMessage?.(lang === 'ar' ? `تم إنشاء العام الدراسي ${newYearForm.name} بنجاح` : `Academic year ${newYearForm.name} created`);
+        closeYearModal();
+        setNewYearForm({ name: '', hijri_year: '', start_date: '', end_date: '', is_current: false });
+      }
     } catch (err) {
-      setToastMessage?.(err?.message || (lang === 'ar' ? 'تعذر إنشاء العام الدراسي' : 'Failed to create academic year'));
+      setToastMessage?.(
+        err?.message || (editingYear
+          ? (lang === 'ar' ? 'تعذر تحديث بيانات العام الدراسي' : 'Failed to update academic year')
+          : (lang === 'ar' ? 'تعذر إنشاء العام الدراسي' : 'Failed to create academic year')),
+        'error'
+      );
     } finally {
       setSavingYear(false);
     }
@@ -369,6 +426,26 @@ export default function Navbar() {
                           <Unlock size={12} />
                         </button>
                       )}
+                      {yr.status !== 'archived' && canUpdateYear && (
+                        <button
+                          type="button"
+                          onClick={() => openEditYearModal(yr)}
+                          title={lang === 'ar' ? 'تعديل بيانات العام الدراسي' : 'Edit Academic Year'}
+                          aria-label={lang === 'ar' ? `تعديل ${yr.name}` : `Edit ${yr.name}`}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            padding: '3px 5px',
+                            borderRadius: '6px',
+                            border: '1px solid rgba(148,163,184,0.35)',
+                            background: 'transparent',
+                            cursor: 'pointer',
+                            color: 'inherit',
+                          }}
+                        >
+                          <Edit3 size={12} />
+                        </button>
+                      )}
                       {!yr.is_current && yr.status !== 'archived' && canSetCurrentYear && (
                         <button
                           type="button"
@@ -409,7 +486,7 @@ export default function Navbar() {
                       style={{ width: '100%' }}
                       onClick={() => {
                         setShowYearDropdown(false);
-                        setShowNewYearModal(true);
+                        openNewYearModal();
                       }}
                     >
                       <Plus size={14} />
@@ -716,7 +793,7 @@ export default function Navbar() {
         <div
           className="modal-overlay"
           style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2000, padding: '16px' }}
-          onClick={() => setShowNewYearModal(false)}
+          onClick={closeYearModal}
         >
           <div
             className="glass-panel animate-scale-up"
@@ -725,9 +802,11 @@ export default function Navbar() {
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
               <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700 }}>
-                {lang === 'ar' ? 'إضافة عام دراسي جديد' : 'Add New Academic Year'}
+                {editingYear
+                  ? (lang === 'ar' ? `تعديل بيانات العام الدراسي (${editingYear.name})` : `Edit Academic Year (${editingYear.name})`)
+                  : (lang === 'ar' ? 'إضافة عام دراسي جديد' : 'Add New Academic Year')}
               </h3>
-              <button type="button" onClick={() => setShowNewYearModal(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'inherit' }}>
+              <button type="button" onClick={closeYearModal} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'inherit' }}>
                 <X size={18} />
               </button>
             </div>
@@ -783,16 +862,18 @@ export default function Navbar() {
                   />
                 </div>
               </div>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={newYearForm.is_current}
-                  onChange={(e) => setNewYearForm((p) => ({ ...p, is_current: e.target.checked }))}
-                />
-                <span>{lang === 'ar' ? 'تعيين هذا العام كعام دراسي حالي' : 'Set as current academic year'}</span>
-              </label>
+              {!editingYear && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={newYearForm.is_current}
+                    onChange={(e) => setNewYearForm((p) => ({ ...p, is_current: e.target.checked }))}
+                  />
+                  <span>{lang === 'ar' ? 'تعيين هذا العام كعام دراسي حالي' : 'Set as current academic year'}</span>
+                </label>
+              )}
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '6px' }}>
-                <button type="button" className="lang-btn" onClick={() => setShowNewYearModal(false)}>
+                <button type="button" className="lang-btn" onClick={closeYearModal}>
                   {lang === 'ar' ? 'إلغاء' : 'Cancel'}
                 </button>
                 <button
@@ -800,7 +881,11 @@ export default function Navbar() {
                   disabled={savingYear}
                   style={{ padding: '8px 16px', borderRadius: '8px', border: 'none', backgroundColor: '#2563eb', color: '#fff', fontWeight: 700, cursor: 'pointer' }}
                 >
-                  {savingYear ? (lang === 'ar' ? 'جارٍ الحفظ...' : 'Saving...') : (lang === 'ar' ? 'حفظ العام' : 'Save')}
+                  {savingYear
+                    ? (lang === 'ar' ? 'جارٍ الحفظ...' : 'Saving...')
+                    : editingYear
+                      ? (lang === 'ar' ? 'حفظ التعديلات' : 'Save Changes')
+                      : (lang === 'ar' ? 'حفظ العام' : 'Save')}
                 </button>
               </div>
             </form>
@@ -922,6 +1007,7 @@ export default function Navbar() {
           darkMode={darkMode}
           onClose={() => setShowGovernanceHubModal(false)}
           setToastMessage={setToastMessage}
+          onRefreshYears={fetchAcademicYears}
         />
       )}
         </>,

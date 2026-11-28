@@ -93,27 +93,9 @@ class AcademicYearController extends Controller
             'name' => 'sometimes|string|max:50|unique:academic_years,name,' . $year->id,
             'hijri_year' => 'sometimes|nullable|string|max:32',
             'start_date' => 'sometimes|required|date',
-            'end_date' => 'sometimes|required|date|after:start_date',
+            'end_date' => 'sometimes|required|date',
             'status' => 'nullable|in:active,archived,upcoming',
         ]);
-
-        $checkStart = $validated['start_date'] ?? $year->start_date?->format('Y-m-d');
-        $checkEnd = $validated['end_date'] ?? $year->end_date?->format('Y-m-d');
-        if ($checkStart && $checkEnd) {
-            if ($checkEnd <= $checkStart) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'يجب أن يكون تاريخ نهاية العام الدراسي بعد تاريخ البداية.',
-                ], 422);
-            }
-            if ($overlap = $this->findOverlappingYear($checkStart, $checkEnd, $year->id)) {
-                return response()->json([
-                    'success' => false,
-                    'code' => 'ACADEMIC_YEAR_DATE_OVERLAP',
-                    'message' => "تواريخ العام الدراسي تتداخل مع العام ({$overlap->name}).",
-                ], 422);
-            }
-        }
 
         // Prevent bypassing dedicated close/reopen permissions & audit logging via generic update()
         if (isset($validated['status'])) {
@@ -133,11 +115,51 @@ class AcademicYearController extends Controller
             }
         }
 
-        $before = $year->only(['name', 'start_date', 'end_date', 'status']);
+        if ($year->status === 'archived') {
+            return response()->json([
+                'success' => false,
+                'code' => 'ARCHIVED_YEAR_READONLY',
+                'message' => "العام الدراسي ({$year->name}) مؤرشف ومغلق للقراءة فقط؛ يجب إعادة فتحه أولاً عبر إجراء إعادة الفتح لتعديل بياناته.",
+            ], 423);
+        }
+
+        if (isset($validated['start_date'])) {
+            $validated['start_date'] = \Carbon\Carbon::parse($validated['start_date'])->format('Y-m-d');
+        }
+        if (isset($validated['end_date'])) {
+            $validated['end_date'] = \Carbon\Carbon::parse($validated['end_date'])->format('Y-m-d');
+        }
+        if (array_key_exists('hijri_year', $validated)) {
+            $validated['hijri_year'] = $validated['hijri_year'] !== null && trim((string) $validated['hijri_year']) !== ''
+                ? trim((string) $validated['hijri_year'])
+                : null;
+        }
+
+        $rawStart = $validated['start_date'] ?? $year->start_date?->format('Y-m-d');
+        $rawEnd = $validated['end_date'] ?? $year->end_date?->format('Y-m-d');
+        if ($rawStart && $rawEnd) {
+            $checkStart = \Carbon\Carbon::parse($rawStart)->format('Y-m-d');
+            $checkEnd = \Carbon\Carbon::parse($rawEnd)->format('Y-m-d');
+            if ($checkEnd <= $checkStart) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'يجب أن يكون تاريخ نهاية العام الدراسي بعد تاريخ البداية.',
+                ], 422);
+            }
+            if ($overlap = $this->findOverlappingYear($checkStart, $checkEnd, $year->id)) {
+                return response()->json([
+                    'success' => false,
+                    'code' => 'ACADEMIC_YEAR_DATE_OVERLAP',
+                    'message' => "تواريخ العام الدراسي تتداخل مع العام ({$overlap->name}).",
+                ], 422);
+            }
+        }
+
+        $before = $year->only(['name', 'hijri_year', 'start_date', 'end_date', 'status']);
         $year->update($validated);
         $this->lifecycle->log($year->id, 'updated', $user, null, [
             'before' => $before,
-            'after' => $year->fresh()->only(['name', 'start_date', 'end_date', 'status']),
+            'after' => $year->fresh()->only(['name', 'hijri_year', 'start_date', 'end_date', 'status']),
         ], $request->ip());
 
         return response()->json([
@@ -328,7 +350,7 @@ class AcademicYearController extends Controller
     public function auditLogs(Request $request, $id)
     {
         $user = $request->user();
-        if (!$user || (!PermissionService::can($user, 'academicYears', 'view_archived') && !in_array($user->role, ['admin', 'super_admin'], true))) {
+        if (!$user || !PermissionService::can($user, 'academicYears', 'audit')) {
             return response()->json(['success' => false, 'message' => 'غير مصرح لك باستعراض سجل تدقيق العام الدراسي.'], 403);
         }
 

@@ -10,7 +10,7 @@ return new class extends Migration
     public function up(): void
     {
         if (Schema::hasTable('notification_reads')) {
-            if (DB::getDriverName() === 'mysql') {
+            if (in_array(DB::getDriverName(), ['mysql', 'mariadb'], true)) {
                 DB::statement('ALTER TABLE notification_reads MODIFY read_at TIMESTAMP NULL DEFAULT NULL');
             }
             if (!Schema::hasColumn('notification_reads', 'delivered_at')) {

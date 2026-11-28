@@ -40,7 +40,11 @@ class ClassController extends Controller implements HasMiddleware
 
         $orderedIds = ArchiveController::orderedClassIds();
         if (!empty($orderedIds)) {
-            $query->orderByRaw('FIELD(id, ' . implode(',', array_map('intval', $orderedIds)) . ')');
+            $cases = [];
+            foreach (array_values($orderedIds) as $idx => $cid) {
+                $cases[] = 'WHEN ' . (int) $cid . ' THEN ' . $idx;
+            }
+            $query->orderByRaw('CASE id ' . implode(' ', $cases) . ' ELSE ' . count($cases) . ' END');
         }
 
         $yearId = \App\Services\AcademicYearService::resolveId($request);

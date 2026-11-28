@@ -382,7 +382,7 @@ class BackupController extends Controller
             } else {
                 $safeFileName = basename($request->input('file_name'));
                 $diskName = config('backup.backup.destination.disks')[0] ?? 'local';
-                $backupName = config('backup.backup.name', 'laravel-backup');
+                $backupName = config('backup.backup.name', 'anwar-alola');
                 $disk = Storage::disk($diskName);
                 $relativePath = $backupName . '/' . $safeFileName;
                 if (! $disk->exists($relativePath)) {

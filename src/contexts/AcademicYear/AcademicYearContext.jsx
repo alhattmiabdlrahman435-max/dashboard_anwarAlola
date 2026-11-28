@@ -42,10 +42,12 @@ export function AcademicYearProvider({ children }) {
         localStorage.setItem(STORAGE_KEY, String(current.id));
         setSelectedYearId(Number(current.id));
       }
+      return years;
     } catch (err) {
       if (err?.name !== 'AbortError') {
         console.error('Failed to load academic years:', err);
       }
+      return [];
     } finally {
       setIsLoadingYears(false);
     }
@@ -101,21 +103,43 @@ export function AcademicYearProvider({ children }) {
     return data;
   }, [fetchAcademicYears]);
 
-  const setCurrentAcademicYear = useCallback(async (yearId) => {
-    const data = await api.post(`/api/academic-years/${yearId}/set-current`, {});
-    localStorage.setItem(STORAGE_KEY, String(yearId));
-    setSelectedYearId(Number(yearId));
+  const updateAcademicYear = useCallback(async (yearId, payload) => {
+    const data = await api.put(`/api/academic-years/${yearId}`, payload);
     await fetchAcademicYears();
     return data;
   }, [fetchAcademicYears]);
 
-  const closeAcademicYear = useCallback(async (yearId, payload = {}) => {
+  const setCurrentAcademicYear = useCallback(async (yearId, { reload = true } = {}) => {
+    const data = await api.post(`/api/academic-years/${yearId}/set-current`, {});
+    localStorage.setItem(STORAGE_KEY, String(yearId));
+    setSelectedYearId(Number(yearId));
+    await fetchAcademicYears();
+    if (reload) {
+      window.location.reload();
+    }
+    return data;
+  }, [fetchAcademicYears]);
+
+  const closeAcademicYear = useCallback(async (yearId, payload = {}, { reload = true } = {}) => {
     const data = await api.post(`/api/academic-years/${yearId}/close`, payload);
-    if (payload?.replacement_year_id) {
+    const years = await fetchAcademicYears();
+    const shouldSwitchToReplacement = Boolean(payload?.replacement_year_id);
+    const wasViewingClosedYear = Number(localStorage.getItem(STORAGE_KEY)) === Number(yearId);
+
+    if (shouldSwitchToReplacement) {
       localStorage.setItem(STORAGE_KEY, String(payload.replacement_year_id));
       setSelectedYearId(Number(payload.replacement_year_id));
+    } else if (wasViewingClosedYear) {
+      const fallbackCurrent = (years || []).find((y) => y.is_current) || (years || [])[0];
+      if (fallbackCurrent?.id) {
+        localStorage.setItem(STORAGE_KEY, String(fallbackCurrent.id));
+        setSelectedYearId(Number(fallbackCurrent.id));
+      }
     }
-    await fetchAcademicYears();
+
+    if (reload && (shouldSwitchToReplacement || wasViewingClosedYear)) {
+      window.location.reload();
+    }
     return data;
   }, [fetchAcademicYears]);
 
@@ -140,6 +164,7 @@ export function AcademicYearProvider({ children }) {
     fetchAcademicYears,
     switchAcademicYear,
     createAcademicYear,
+    updateAcademicYear,
     setCurrentAcademicYear,
     closeAcademicYear,
     reopenAcademicYear,
@@ -155,6 +180,7 @@ export function AcademicYearProvider({ children }) {
     fetchAcademicYears,
     switchAcademicYear,
     createAcademicYear,
+    updateAcademicYear,
     setCurrentAcademicYear,
     closeAcademicYear,
     reopenAcademicYear,

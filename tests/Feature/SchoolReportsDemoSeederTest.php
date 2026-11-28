@@ -45,7 +45,10 @@ class SchoolReportsDemoSeederTest extends TestCase
         }
         $this->assertSame(99, $before['users']);
         $this->assertSame(172, $before['students']);
-        $this->assertSame(8, $before['classes']);
+        $this->assertSame(8, DB::table('classes')->whereIn('grade_en', ['Grade 7', 'Grade 8', 'Grade 9'])->count());
+        $this->assertSame(6, DB::table('classes')->whereIn('grade_en', ['KG', 'Grade 10'])->count());
+        $this->assertSame(14, $before['classes']);
+        $this->assertSame(14, DB::table('classes')->select('grade_ar', 'section_ar')->distinct()->count());
         $this->assertSame(11494, $before['grades']);
         $this->assertSame(214, $before['payments']);
         $this->assertCount(0, DB::select('PRAGMA foreign_key_check'));
