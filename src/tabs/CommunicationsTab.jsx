@@ -6,8 +6,10 @@ import { useStudents } from "../contexts/Students/useStudents";
 import { useTeachers } from "../contexts/Teachers/useTeachers";
 import { usePagination } from "../hooks/usePagination";
 import PaginationBar from "../components/PaginationBar";
+import InAppMessagingPanel from "../components/InAppMessagingPanel";
 import { useReverbChannel } from "../hooks/useReverbChannel";
 import {
+  Smartphone,
   X,
   Search,
   Plus,
@@ -34,8 +36,9 @@ import {
   Pencil,
 } from "lucide-react";
 
-export default function CommunicationsTab() {
+export default function CommunicationsTab({ initialMode = "notifications" }) {
   const { lang, t, triggerConfirm, canAction, setToastMessage } = useApp();
+  const [commMode, setCommMode] = useState(initialMode);
 
   const { classes, availableGrades, fetchClasses } = useClasses();
 
@@ -1306,8 +1309,94 @@ export default function CommunicationsTab() {
         }
       `}</style>
 
+      {/* Mode Switcher: Push Notifications vs Firebase In-App Messaging */}
+      <div className="notif-banner-modern no-print" style={{ flexWrap: "wrap" }}>
+        <div className="notif-banner-info-left">
+          <div className="notif-banner-icon">
+            {commMode === "in_app" ? <Smartphone size={22} /> : <Bell size={22} />}
+          </div>
+          <div className="notif-banner-text">
+            <h3>
+              {commMode === "in_app"
+                ? lang === "ar"
+                  ? "الرسائل التفاعلية داخل التطبيق (In-App Messaging)"
+                  : "In-App Messaging Campaigns"
+                : lang === "ar"
+                  ? "مركز الإشعارات والتواصل الفوري"
+                  : "Push Notifications & Communications"}
+            </h3>
+            <p>
+              {commMode === "in_app"
+                ? lang === "ar"
+                  ? "إدارة وبث رسائل Card و Modal و Top Banner لتطبيق ولي الأمر عبر Firebase"
+                  : "Manage Card, Modal & Top Banner messages for the Parent App via Firebase"
+                : lang === "ar"
+                  ? "إرسال الإشعارات الفورية لأولياء الأمور والمعلمين والفصول الدراسية"
+                  : "Send instant push notifications to parents, teachers, and classes"}
+            </p>
+          </div>
+        </div>
 
+        <div
+          style={{
+            display: "inline-flex",
+            padding: "4px",
+            borderRadius: "14px",
+            background: "var(--color-surface)",
+            border: "1.5px solid var(--color-border)",
+            gap: "4px",
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setCommMode("notifications")}
+            style={{
+              height: "36px",
+              padding: "0 14px",
+              borderRadius: "10px",
+              border: "none",
+              background: commMode === "notifications" ? "var(--color-primary-ui)" : "transparent",
+              color: commMode === "notifications" ? "#fff" : "var(--color-text-secondary)",
+              fontSize: "12.5px",
+              fontWeight: "800",
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+            }}
+          >
+            <Bell size={15} />
+            <span>{lang === "ar" ? "الإشعارات الفورية" : "Push Notifications"}</span>
+          </button>
 
+          <button
+            type="button"
+            onClick={() => setCommMode("in_app")}
+            style={{
+              height: "36px",
+              padding: "0 14px",
+              borderRadius: "10px",
+              border: "none",
+              background: commMode === "in_app" ? "var(--color-primary-ui)" : "transparent",
+              color: commMode === "in_app" ? "#fff" : "var(--color-text-secondary)",
+              fontSize: "12.5px",
+              fontWeight: "800",
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+            }}
+          >
+            <Smartphone size={15} />
+            <span>{lang === "ar" ? "الرسائل داخل التطبيق (In-App)" : "In-App Messaging"}</span>
+          </button>
+        </div>
+      </div>
+
+      {commMode === "in_app" ? (
+        <InAppMessagingPanel />
+      ) : (
+        <>
       {/* 2. KPI Stats Cards Grid */}
       <div className="notif-stats-grid">
         {/* Card 1: Total Notifications */}
@@ -2943,6 +3032,8 @@ export default function CommunicationsTab() {
             </form>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

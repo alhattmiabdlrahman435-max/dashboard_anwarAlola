@@ -154,12 +154,32 @@ class FcmService
             if ($response->successful()) {
                 return true;
             }
-            Log::error("FCM Data Send Error: " . $response->body());
+            $responseBody = $response->body();
+            Log::error("FCM Data Send Error: " . $responseBody);
+
+            if (str_contains($responseBody, 'UNREGISTERED') || str_contains($responseBody, 'INVALID_ARGUMENT') || $response->status() === 404 || $response->status() === 410) {
+                \App\Models\UserFcmToken::where('fcm_token', $fcmToken)->delete();
+                \App\Models\User::where('fcm_token', $fcmToken)->update(['fcm_token' => null]);
+            }
             return false;
         } catch (\Exception $e) {
             Log::error("FCM Data Exception: " . $e->getMessage());
             return false;
         }
+    }
+
+    /**
+     * Check whether Firebase Service Account credentials are configured on the server.
+     */
+    public static function isConfigured(): bool
+    {
+        $credentialsPath = storage_path('app/firebase-service-account.json');
+        if (!file_exists($credentialsPath)) {
+            return false;
+        }
+        $credentials = json_decode(file_get_contents($credentialsPath), true);
+        return is_array($credentials)
+            && isset($credentials['project_id'], $credentials['private_key'], $credentials['client_email']);
     }
 
     /**

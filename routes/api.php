@@ -16,6 +16,7 @@ use App\Http\Controllers\Api\GradeController;
 use App\Http\Controllers\Api\ExamScheduleController;
 use App\Http\Controllers\Api\FinanceController;
 use App\Http\Controllers\Api\NotificationController;
+use App\Http\Controllers\Api\InAppMessageController;
 use App\Http\Controllers\Api\DashboardController;
 use App\Http\Controllers\Api\ReportController;
 use App\Http\Controllers\Api\ContactMessageController;
@@ -182,6 +183,16 @@ Route::middleware(['auth:sanctum', 'year.access', 'year.writable', 'year.policy'
     Route::put('/notifications/{id}', [NotificationController::class, 'update'])->whereNumber('id');
     Route::delete('/notifications-delete-all', [NotificationController::class, 'deleteAll']);
     Route::delete('/notifications/{id}', [NotificationController::class, 'destroy']);
+
+    // In-App Messaging - الرسائل داخل التطبيق (عبر Firebase ولوحة التحكم)
+    Route::get('/in-app-messages/active', [InAppMessageController::class, 'activeForParent']);
+    Route::post('/in-app-messages/{id}/event', [InAppMessageController::class, 'recordEvent'])->whereNumber('id');
+    Route::get('/in-app-messages', [InAppMessageController::class, 'index']);
+    Route::post('/in-app-messages', [InAppMessageController::class, 'store']);
+    Route::put('/in-app-messages/{id}', [InAppMessageController::class, 'update'])->whereNumber('id');
+    Route::post('/in-app-messages/{id}/toggle-status', [InAppMessageController::class, 'toggleStatus'])->whereNumber('id');
+    Route::post('/in-app-messages/{id}/dispatch', [InAppMessageController::class, 'dispatchFirebase'])->whereNumber('id');
+    Route::delete('/in-app-messages/{id}', [InAppMessageController::class, 'destroy'])->whereNumber('id');
     Route::delete('/reports-delete-all', [ReportController::class, 'deleteAll']);
 
     // --- المعلم (Teacher) ---

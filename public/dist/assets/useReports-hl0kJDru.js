@@ -1,1 +1,0 @@
-import{i as e,n as t}from"./jsx-runtime-bzQ4Vb5N.js";import{rt as n}from"./index-BptonqeE.js";var r=e(t(),1);function i(){let e=(0,r.useContext)(n);if(!e)throw Error(`useReports must be used within a ReportsProvider`);return e}export{i as t};

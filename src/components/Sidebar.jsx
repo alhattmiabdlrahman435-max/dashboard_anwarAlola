@@ -7,7 +7,7 @@ import { useNotifications } from '../contexts/Notifications/useNotifications';
 import { 
   LayoutDashboard, GraduationCap, Users, BookOpen, School, Book, 
   Calendar, QrCode, ClipboardCheck, FileText, CalendarCheck, Award, 
-  DollarSign, Bell, ShieldAlert, Archive, BarChart3, FileWarning, Settings, ChevronLeft, ChevronRight, X, UserCheck, UserCog, Database
+  DollarSign, Bell, Smartphone, ShieldAlert, Archive, BarChart3, FileWarning, Settings, ChevronLeft, ChevronRight, X, UserCheck, UserCog, Database
 } from 'lucide-react';
 import sloganLogo from '../assets/slogan.jpeg';
 
@@ -283,6 +283,18 @@ export default function Sidebar() {
                     {notifications.filter(n => !n.isRead && !n.isOutbound).length}
                   </span>
                 )}
+              </NavLink>
+            )}
+
+            {hasPermission('communications') && (
+              <NavLink 
+                to="/in-app-messages"
+                className={({ isActive }) => `menu-item ${isActive ? 'active' : ''}`}
+                onClick={() => setIsMobileMenuOpen(false)}
+                data-tooltip={lang === 'ar' ? 'الرسائل داخل التطبيق' : 'In-App Messaging'}
+              >
+                <Smartphone />
+                <span>{lang === 'ar' ? 'الرسائل داخل التطبيق' : 'In-App Messaging'}</span>
               </NavLink>
             )}
 

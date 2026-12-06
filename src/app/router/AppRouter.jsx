@@ -27,6 +27,7 @@ const AttendancePage = safeLazy(() => import('../../pages/AttendancePage'));
 const FinancePage = safeLazy(() => import('../../pages/FinancePage'));
 const ReportsPage = safeLazy(() => import('../../pages/ReportsPage'));
 const NotificationsPage = safeLazy(() => import('../../pages/NotificationsPage'));
+const InAppMessagesPage = safeLazy(() => import('../../pages/InAppMessagesPage'));
 const SettingsPage = safeLazy(() => import('../../pages/SettingsPage'));
 const PrepSupervisorsPage = safeLazy(() => import('../../pages/PrepSupervisorsPage'));
 const SupervisorsPage = safeLazy(() => import('../../pages/SupervisorsPage'));
@@ -136,6 +137,7 @@ export default function AppRouter() {
         <Route path="finance" element={<ProtectedRoute module="finance">{withSuspense(FinancePage)}</ProtectedRoute>} />
         <Route path="reports" element={<ProtectedRoute module="reports">{withSuspense(ReportsPage)}</ProtectedRoute>} />
         <Route path="notifications" element={<ProtectedRoute module="communications">{withSuspense(NotificationsPage)}</ProtectedRoute>} />
+        <Route path="in-app-messages" element={<ProtectedRoute module="communications">{withSuspense(InAppMessagesPage)}</ProtectedRoute>} />
         <Route path="settings" element={<ProtectedRoute adminOnly>{withSuspense(SettingsPage)}</ProtectedRoute>} />
         <Route path="backups" element={<ProtectedRoute adminOnly>{withSuspense(BackupsPage)}</ProtectedRoute>} />
         <Route path="prep-supervisors" element={<ProtectedRoute module="prepSupervisors">{withSuspense(PrepSupervisorsPage)}</ProtectedRoute>} />
